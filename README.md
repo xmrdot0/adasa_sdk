@@ -12,14 +12,8 @@ platforms. Recording is Android and iOS only.
 
 ## Install
 
-Not on pub.dev yet:
-
-```yaml
-dependencies:
-  adasa_sdk:
-    git:
-      url: <this repository>
-      ref: main
+```sh
+flutter pub add adasa_sdk
 ```
 
 ## Set up

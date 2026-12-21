@@ -44,11 +44,24 @@ Anything unexpected while masking drops the frame.
 dependencies:
   adasa_sdk:
     git:
-      url: <this repository>
+      url: https://github.com/xmrdot0/adasa_sdk.git
       ref: main
 ```
 
-Or, while changing the SDK and an app together: `path: ../adasa_sdk`.
+The repository is private: the machine needs access to it. Or, while
+changing the SDK and an app together: `path: ../adasa_sdk`.
+
+## Publish
+
+On pub.dev as `adasa_sdk`. A version can never be deleted there, only
+retracted within 7 days or the whole package marked discontinued.
+`.pubignore` keeps the dashboard, `firebase/` and these notes out of it.
+
+1. Raise `version` in `pubspec.yaml` and add it to `CHANGELOG.md`.
+2. `flutter analyze && flutter test`, then commit.
+3. `flutter pub publish --dry-run`: no warnings, and only the SDK, its tests
+   and `example/` listed.
+4. `flutter pub publish`.
 
 ## Firebase (phase 0)
 
