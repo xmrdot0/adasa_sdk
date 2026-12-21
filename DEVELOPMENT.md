@@ -48,8 +48,7 @@ dependencies:
       ref: main
 ```
 
-The repository is private: the machine needs access to it. Or, while
-changing the SDK and an app together: `path: ../adasa_sdk`.
+Or, while changing the SDK and an app together: `path: ../adasa_sdk`.
 
 ## Publish
 
