@@ -1,5 +1,7 @@
 {
   "projects": {
     "default": "adasa-phase0"
-  }
+  },
+  "targets": {},
+  "etags": {}
 }

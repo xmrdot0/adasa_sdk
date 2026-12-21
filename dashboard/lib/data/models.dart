@@ -68,6 +68,7 @@ class ReplayItem {
     this.appVersion,
     this.screens = const [],
     this.hasError = false,
+    this.expireAt,
   });
 
   factory ReplayItem.fromMap(String id, Map<String, dynamic> data) =>
@@ -84,6 +85,7 @@ class ReplayItem {
         appVersion: asText(data['appVersion']),
         screens: asTexts(data['screens']),
         hasError: data['hasError'] == true,
+        expireAt: asDate(data['expireAt']),
       );
 
   final String id;
@@ -104,6 +106,9 @@ class ReplayItem {
   /// Every screen shown, in no particular order.
   final List<String> screens;
   final bool hasError;
+
+  /// When the recording is deleted. What is written about it goes too.
+  final DateTime? expireAt;
 
   UserRef get user =>
       UserRef(accountId: accountId, identity: identity, anonId: anonId);
@@ -176,6 +181,11 @@ class EventItem {
     this.replayId,
     this.replayMs,
     this.props = const {},
+    this.accountId,
+    this.anonId,
+    this.identity,
+    this.device = const {},
+    this.app = const {},
   });
 
   factory EventItem.fromMap(String id, Map<String, dynamic> data) => EventItem(
@@ -186,6 +196,11 @@ class EventItem {
     replayId: asText(data['replayId']),
     replayMs: asInt(data['replayMs']),
     props: asMap(data['props']),
+    accountId: asText(data['accountId']),
+    anonId: asText(data['anonId']),
+    identity: asText(data['identity']),
+    device: asMap(data['device']),
+    app: asMap(data['app']),
   );
 
   final String id;
@@ -200,7 +215,71 @@ class EventItem {
   final int? replayMs;
   final Map<String, dynamic> props;
 
+  /// Who sent it: the app, the install, and the user once signed in.
+  final String? accountId;
+  final String? anonId;
+  final String? identity;
+
+  /// The phone (os, osv, model, brand...) and the app (v, build).
+  final Map<String, dynamic> device;
+  final Map<String, dynamic> app;
+
   String get title => type == 'login' ? 'Signed in' : name ?? '?';
+
+  /// Null when the event does not say who sent it.
+  UserRef? get user => switch ((accountId, anonId)) {
+    (final accountId?, final anonId?) => UserRef(
+      accountId: accountId,
+      anonId: anonId,
+      identity: identity,
+    ),
+    _ => null,
+  };
+
+  /// "Pixel 9 · android 15 · app 1.0.0".
+  String get deviceLabel {
+    final model = asText(device['model']);
+    final os = asText(device['os']);
+    final osv = asText(device['osv']);
+    final version = asText(app['v']);
+    final parts = [
+      ?model,
+      if (os != null) osv == null ? os : '$os $osv',
+      if (version != null) 'app $version',
+    ];
+    return parts.isEmpty ? '?' : parts.join(' · ');
+  }
+}
+
+/// What an AI model wrote about one recording: `summaries/{replayId}`.
+class SummaryItem {
+  const SummaryItem({
+    required this.text,
+    required this.model,
+    required this.language,
+    this.createdAt,
+  });
+
+  /// Null when [data] holds no summary.
+  static SummaryItem? fromMap(Map<String, dynamic> data) {
+    final text = asText(data['text']);
+    if (text == null || text.trim().isEmpty) return null;
+    return SummaryItem(
+      text: text,
+      model: asText(data['model']) ?? '?',
+      language: asText(data['language']) ?? '?',
+      createdAt: asDate(data['createdAt']),
+    );
+  }
+
+  final String text;
+
+  /// The model's ID, such as `claude-haiku-5-5`.
+  final String model;
+
+  /// `ar` or `en`.
+  final String language;
+  final DateTime? createdAt;
 }
 
 /// The person a user page is about: signed in, or only known by the

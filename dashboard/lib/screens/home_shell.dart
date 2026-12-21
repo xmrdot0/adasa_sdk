@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../ai/ai_settings.dart';
 import '../data/models.dart';
 import '../data/replay_repository.dart';
 import '../replay/timeline.dart';
 import '../widgets/common.dart';
+import 'ai_settings_dialog.dart';
+import 'events_screen.dart';
 import 'player_screen.dart';
 import 'replays_screen.dart';
 
@@ -28,6 +31,8 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
+  /// Recordings or Events.
+  int _index = 0;
   String? _accountId;
   late Future<List<Project>> _projects = _loadProjects();
 
@@ -50,57 +55,99 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  void _signOut() {
+    // The next person at this browser does not get the key.
+    AiScope.maybeOf(context)?.settings.forgetKey();
+    widget.onSignOut();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Adasa'),
         actions: [
+          if (AiScope.maybeOf(context) != null)
+            IconButton(
+              tooltip: 'AI summaries',
+              onPressed: () => showAiSettings(context),
+              icon: const Icon(Icons.auto_awesome_outlined),
+            ),
           IconButton(
             tooltip: 'Sign out',
-            onPressed: widget.onSignOut,
+            onPressed: _signOut,
             icon: const Icon(Icons.logout),
           ),
         ],
       ),
-      body: FutureBuilder<List<Project>>(
-        future: _projects,
-        builder: (context, snapshot) => Loaded(
-          snapshot: snapshot,
-          builder: (projects) {
-            if (projects.isEmpty) {
-              return const EmptyState(
-                'No recordings yet. A phone sends the first part of a '
-                'recording about 30 seconds into a session, or when the app '
-                'goes to the background.',
-              );
-            }
-            final accountId =
-                projects.any((project) => project.id == _accountId)
-                ? _accountId!
-                : projects.first.id;
-            return Column(
-              children: [
-                _ProjectPicker(
-                  projects: projects,
-                  selected: accountId,
-                  onSelected: (id) => setState(() => _accountId = id),
-                  onRefresh: () => setState(() {
-                    _projects = _loadProjects();
-                  }),
-                ),
-                Expanded(
-                  // A new key restarts the screen's queries.
-                  child: ReplaysScreen(
-                    key: ValueKey(accountId),
-                    repository: widget.repository,
-                    accountId: accountId,
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
+      body: Row(
+        children: [
+          NavigationRail(
+            selectedIndex: _index,
+            onDestinationSelected: (i) => setState(() => _index = i),
+            labelType: NavigationRailLabelType.all,
+            destinations: const [
+              NavigationRailDestination(
+                icon: Icon(Icons.play_circle_outline),
+                label: Text('Recordings'),
+              ),
+              NavigationRailDestination(
+                icon: Icon(Icons.bolt),
+                label: Text('Events'),
+              ),
+            ],
+          ),
+          const VerticalDivider(width: 1),
+          Expanded(
+            child: FutureBuilder<List<Project>>(
+              future: _projects,
+              builder: (context, snapshot) => Loaded(
+                snapshot: snapshot,
+                builder: (projects) {
+                  if (projects.isEmpty) {
+                    return const EmptyState(
+                      'No recordings yet. A phone sends the first part of a '
+                      'recording about 30 seconds into a session, or when '
+                      'the app goes to the background.',
+                    );
+                  }
+                  final accountId =
+                      projects.any((project) => project.id == _accountId)
+                      ? _accountId!
+                      : projects.first.id;
+                  return Column(
+                    children: [
+                      _ProjectPicker(
+                        projects: projects,
+                        selected: accountId,
+                        onSelected: (id) => setState(() => _accountId = id),
+                        onRefresh: () => setState(() {
+                          _projects = _loadProjects();
+                        }),
+                      ),
+                      Expanded(
+                        // A new key restarts the page's queries.
+                        child: KeyedSubtree(
+                          key: ValueKey((_index, accountId)),
+                          child: switch (_index) {
+                            0 => ReplaysScreen(
+                              repository: widget.repository,
+                              accountId: accountId,
+                            ),
+                            _ => EventsScreen(
+                              repository: widget.repository,
+                              accountId: accountId,
+                            ),
+                          },
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

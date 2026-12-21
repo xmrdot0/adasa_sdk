@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:adasa_dashboard/ai/summarizer.dart';
 import 'package:adasa_dashboard/data/auth.dart';
 import 'package:adasa_dashboard/data/models.dart';
 import 'package:adasa_dashboard/data/replay_repository.dart';
@@ -38,16 +39,26 @@ class FakeAuth implements AdminAuth {
 
 /// One app, `acc-1`, with the recording in [sdkSegment].
 class FakeRepository implements ReplayRepository {
-  FakeRepository({this.admin = true});
+  FakeRepository({this.admin = true, this.summariesOn = false});
 
   final bool admin;
   final filters = <ReplayFilter>[];
   final askedUsers = <String>[];
 
+  /// The event names the Events page asked for: null for all.
+  final watchedNames = <String?>[];
+
+  /// Whether `acc-1`'s owner agreed to AI summaries.
+  bool summariesOn;
+
+  /// The summary of the recording, once saved.
+  SummaryItem? saved;
+  Object? saveError;
+
   static final item = ReplayItem(
     id: fixtureReplayId,
     accountId: 'acc-1',
-    anonId: 'a-0123456789abcdef0123456789abcdef',
+    anonId: _anonId,
     identity: 'user-1',
     startedAt: fixtureStart,
     durationMs: 3000,
@@ -59,6 +70,9 @@ class FakeRepository implements ReplayRepository {
     hasError: true,
   );
 
+  static const _anonId = 'a-0123456789abcdef0123456789abcdef';
+  static const _device = {'os': 'android', 'osv': '15', 'model': 'Pixel 9'};
+
   static const events = [
     EventItem(
       id: 'e1',
@@ -67,6 +81,10 @@ class FakeRepository implements ReplayRepository {
       replayId: fixtureReplayId,
       replayMs: 100,
       props: {'Screen Name': '/home'},
+      accountId: 'acc-1',
+      anonId: _anonId,
+      identity: 'user-1',
+      device: _device,
     ),
     EventItem(
       id: 'e2',
@@ -75,6 +93,10 @@ class FakeRepository implements ReplayRepository {
       replayId: fixtureReplayId,
       replayMs: 2000,
       props: {'type': 'StateError', 'message': 'Bad state: no cart'},
+      accountId: 'acc-1',
+      anonId: _anonId,
+      identity: 'user-1',
+      device: _device,
     ),
     EventItem(
       id: 'e3',
@@ -83,6 +105,10 @@ class FakeRepository implements ReplayRepository {
       replayId: fixtureReplayId,
       replayMs: 2500,
       props: {'Item': 'Tea'},
+      accountId: 'acc-1',
+      anonId: _anonId,
+      identity: 'user-1',
+      device: _device,
     ),
   ];
 
@@ -139,4 +165,77 @@ class FakeRepository implements ReplayRepository {
     askedUsers.add(user.profileId);
     return events.reversed.toList();
   }
+
+  @override
+  Stream<List<EventItem>> watchEvents(
+    String accountId, {
+    String? name,
+    int limit = 100,
+  }) {
+    watchedNames.add(name);
+    return Stream.value([
+      if (accountId == item.accountId)
+        for (final event in events.reversed)
+          if (name == null || event.name == name) event,
+    ]);
+  }
+
+  @override
+  Future<bool> summariesAllowed(String accountId) async =>
+      summariesOn && accountId == item.accountId;
+
+  @override
+  Future<SummaryItem?> summary(ReplayItem replay) async => saved;
+
+  @override
+  Future<void> saveSummary(ReplayItem replay, SummaryItem summary) async {
+    if (saveError case final error?) throw error;
+    saved = summary;
+  }
 }
+
+/// Answers with [text], and keeps what it was sent.
+class FakeSummarizer implements Summarizer {
+  FakeSummarizer({this.text = 'They added tea, then hit an error at 0:02.'});
+
+  final String text;
+  final timelines = <String>[];
+  final languages = <SummaryLanguage>[];
+  Object? failure;
+
+  @override
+  String get model => 'fake-model';
+
+  @override
+  Future<String> summarize(
+    String timeline, {
+    required SummaryLanguage language,
+  }) async {
+    timelines.add(timeline);
+    languages.add(language);
+    if (failure case final failure?) throw failure;
+    return text;
+  }
+}
+
+/// [model] behind a key each admin gives, as Claude is. [keys] gets every key
+/// it is called with.
+OwnKeyModel ownKeyModel(FakeSummarizer model, {List<String>? keys}) =>
+    OwnKeyModel(
+      (key) {
+        keys?.add(key);
+        return model;
+      },
+      name: 'Claude',
+      company: 'Anthropic',
+      keyHint: 'sk-ant-…',
+      terms: 'Billed to your key.',
+    );
+
+/// [model] run by the backend for everyone, as Gemini is: no key.
+BackendModel backendModel(FakeSummarizer model) => BackendModel(
+  model,
+  name: 'Gemini',
+  company: 'Google',
+  terms: 'Free tier: test recordings only.',
+);

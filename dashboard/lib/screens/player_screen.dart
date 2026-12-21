@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../ai/ai_settings.dart';
+import '../ai/summary_controller.dart';
 import '../data/models.dart';
 import '../data/replay_repository.dart';
 import '../replay/player_controller.dart';
 import '../replay/timeline.dart';
 import '../widgets/common.dart';
 import '../widgets/replay_view.dart';
+import 'ai_settings_dialog.dart';
 import 'user_screen.dart';
 
 /// Opens the player over the current page. The browser's address shows the
@@ -111,6 +114,9 @@ class _PlayerState extends State<_Player> {
     decode: widget.decode,
   )..load();
 
+  /// Keeps the summary, and any request for one, when the layout changes.
+  final _summaryKey = GlobalKey();
+
   @override
   void dispose() {
     _controller.dispose();
@@ -177,7 +183,15 @@ class _PlayerState extends State<_Player> {
             builder: (context, _) => LayoutBuilder(
               builder: (context, constraints) {
                 final player = _PlayerPane(controller: _controller);
-                final side = _SidePane(controller: _controller, replay: replay);
+                final side = _SidePane(
+                  controller: _controller,
+                  replay: replay,
+                  summary: _SummaryCard(
+                    key: _summaryKey,
+                    repository: widget.repository,
+                    replay: replay,
+                  ),
+                );
                 if (constraints.maxWidth >= 900) {
                   return Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -274,13 +288,18 @@ class _PlayerPane extends StatelessWidget {
   }
 }
 
-/// Who and what, then everything that happened, in order. A line opens its
-/// moment.
+/// Who and what, the AI summary, then everything that happened, in order. A
+/// line opens its moment.
 class _SidePane extends StatelessWidget {
-  const _SidePane({required this.controller, required this.replay});
+  const _SidePane({
+    required this.controller,
+    required this.replay,
+    required this.summary,
+  });
 
   final PlayerController controller;
   final ReplayItem replay;
+  final Widget summary;
 
   @override
   Widget build(BuildContext context) {
@@ -300,6 +319,7 @@ class _SidePane extends StatelessWidget {
             'recording': replay.id,
           }),
         ),
+        summary,
         const Divider(height: 1),
         if (eventsError != null)
           Padding(
@@ -342,6 +362,173 @@ class _SidePane extends StatelessWidget {
                 ),
         ),
       ],
+    );
+  }
+}
+
+/// What an AI model wrote about the recording. Nothing without an [AiScope].
+class _SummaryCard extends StatefulWidget {
+  const _SummaryCard({
+    super.key,
+    required this.repository,
+    required this.replay,
+  });
+
+  final ReplayRepository repository;
+  final ReplayItem replay;
+
+  @override
+  State<_SummaryCard> createState() => _SummaryCardState();
+}
+
+class _SummaryCardState extends State<_SummaryCard> {
+  SummaryController? _summary;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_summary != null) return;
+    if (AiScope.maybeOf(context) case final scope?) {
+      _summary = SummaryController(
+        repository: widget.repository,
+        replay: widget.replay,
+        settings: scope.settings,
+        model: scope.model,
+      )..load();
+    }
+  }
+
+  @override
+  void dispose() {
+    _summary?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final summary = _summary;
+    if (summary == null) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: summary,
+      builder: (context, _) {
+        final theme = Theme.of(context);
+        final dim = theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.outline,
+        );
+        final again = IconButton(
+          tooltip: 'Summarize again',
+          visualDensity: VisualDensity.compact,
+          onPressed: summary.write,
+          icon: const Icon(Icons.refresh, size: 18),
+        );
+        final Widget body = switch (summary.stage) {
+          SummaryStage.loading || SummaryStage.writing => Row(
+            spacing: 12,
+            children: [
+              const SizedBox.square(
+                dimension: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              Text(
+                summary.stage == SummaryStage.writing
+                    ? 'Summarizing…'
+                    : 'Looking for a summary…',
+                style: dim,
+              ),
+            ],
+          ),
+          SummaryStage.off => Text(
+            'AI summaries are off for this app.',
+            style: dim,
+          ),
+          SummaryStage.needsKey => Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Add your ${summary.model.company} API key to summarize '
+                  'recordings.',
+                  style: dim,
+                ),
+              ),
+              TextButton(
+                onPressed: () => showAiSettings(context),
+                child: const Text('Set up'),
+              ),
+            ],
+          ),
+          SummaryStage.failed => Row(
+            children: [
+              Expanded(
+                child: SelectableText(
+                  'Could not summarize: ${summary.error}',
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+              ),
+              TextButton(
+                onPressed: summary.write,
+                child: const Text('Try again'),
+              ),
+            ],
+          ),
+          SummaryStage.ready => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 4,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 200),
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    summary.summary!.text,
+                    textDirection: summary.summary!.language == 'ar'
+                        ? TextDirection.rtl
+                        : TextDirection.ltr,
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      [
+                        summary.summary!.model,
+                        formatTime(summary.summary!.createdAt),
+                      ].join(' · '),
+                      style: dim,
+                    ),
+                  ),
+                  if (summary.canWrite) again,
+                ],
+              ),
+              if (summary.saveError case final error?)
+                SelectableText(
+                  'Not saved: $error',
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+            ],
+          ),
+        };
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 6,
+            children: [
+              Row(
+                spacing: 6,
+                children: [
+                  Icon(
+                    Icons.auto_awesome_outlined,
+                    size: 16,
+                    color: theme.colorScheme.primary,
+                  ),
+                  Text('AI summary', style: theme.textTheme.titleSmall),
+                ],
+              ),
+              body,
+            ],
+          ),
+        );
+      },
     );
   }
 }

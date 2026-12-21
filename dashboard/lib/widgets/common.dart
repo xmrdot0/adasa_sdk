@@ -1,22 +1,15 @@
 import 'package:flutter/material.dart';
 
 import '../data/models.dart';
+import '../replay/timeline.dart' show formatClock;
+
+export '../replay/timeline.dart' show formatClock;
 
 String formatTime(DateTime? time) {
   if (time == null) return '—';
   String two(int n) => n.toString().padLeft(2, '0');
   return '${time.year}-${two(time.month)}-${two(time.day)} '
       '${two(time.hour)}:${two(time.minute)}:${two(time.second)}';
-}
-
-/// "1:05", or "1:02:05" past an hour.
-String formatClock(int ms) {
-  final seconds = (ms / 1000).floor();
-  String two(int n) => n.toString().padLeft(2, '0');
-  final h = seconds ~/ 3600;
-  final m = seconds ~/ 60 % 60;
-  final s = seconds % 60;
-  return h > 0 ? '$h:${two(m)}:${two(s)}' : '$m:${two(s)}';
 }
 
 /// Shows loading and error states, then the data.
@@ -127,6 +120,79 @@ class ReplayTile extends StatelessWidget {
             )
           : null,
       onTap: onTap,
+    );
+  }
+}
+
+/// One event in a list. Opens to show everything it carried.
+class EventTile extends StatelessWidget {
+  const EventTile(this.event, {super.key, this.onPlay, this.onOpenUser});
+
+  final EventItem event;
+
+  /// Null when no recording was running.
+  final VoidCallback? onPlay;
+  final VoidCallback? onOpenUser;
+
+  @override
+  Widget build(BuildContext context) {
+    final play = onPlay;
+    final openUser = onOpenUser;
+    final isError = event.type == 'event' && event.name == 'Error';
+    return ExpansionTile(
+      key: ValueKey(event.id),
+      leading: Icon(
+        event.type == 'login'
+            ? Icons.login
+            : isError
+            ? Icons.bug_report_outlined
+            : Icons.bolt,
+        color: isError ? Theme.of(context).colorScheme.error : null,
+      ),
+      title: Text(event.title),
+      subtitle: Text(
+        [
+          event.identity ?? 'Anonymous',
+          event.deviceLabel,
+          formatTime(event.ts),
+        ].join(' · '),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+      childrenPadding: const EdgeInsets.fromLTRB(56, 0, 16, 16),
+      children: [
+        KeyValues({
+          for (final MapEntry(:key, :value) in event.props.entries)
+            'props.$key': value,
+          for (final MapEntry(:key, :value) in event.device.entries)
+            'device.$key': value,
+          for (final MapEntry(:key, :value) in event.app.entries)
+            'app.$key': value,
+          'user': event.identity ?? 'not signed in',
+          'anonymous ID': event.anonId,
+          'recording': event.replayId,
+          'event': event.id,
+        }),
+        if (play != null || openUser != null)
+          Wrap(
+            spacing: 8,
+            children: [
+              if (play != null)
+                TextButton.icon(
+                  onPressed: play,
+                  icon: const Icon(Icons.play_circle_outline),
+                  label: const Text('Play this moment'),
+                ),
+              if (openUser != null)
+                TextButton.icon(
+                  onPressed: openUser,
+                  icon: const Icon(Icons.person_outline),
+                  label: const Text('Open user'),
+                ),
+            ],
+          ),
+      ],
     );
   }
 }

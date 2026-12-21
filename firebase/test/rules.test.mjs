@@ -503,6 +503,117 @@ describe('the dashboard', () => {
     assert.equal(
       (await query('', events('acc-2'), userToken(adminUid))).status, 403);
   });
+
+  test('the events page lists an app\'s events, by name too', async () => {
+    const phone = newPhone('acc-1');
+    await commit(eventWrites(phone));
+    const latest = (where) => ({ from: [{ collectionId: 'events' }], where,
+      orderBy: newest('ts'), limit: 100 });
+    const app = equal('accountId', 'acc-1');
+    const admin = userToken(adminUid);
+
+    assert.equal((await query('', latest(app), admin)).status, 200);
+    const named = await query('', latest(all(app, equal('name', 'Added'))),
+      admin);
+    assert.equal(named.status, 200);
+    assert.ok(named.ids.length >= 1);
+    assert.equal((await query('',
+      latest(equal('accountId', 'acc-2')), admin)).status, 403);
+    assert.equal((await query('', latest(app))).status, 403);
+  });
+});
+
+// ---- AI summaries (FirestoreReplayRepository.saveSummary)
+
+describe('AI summaries', () => {
+  // acc-1 and acc-2 agreed to AI summaries, acc-3 did not.
+  before(async () => {
+    assert.equal(await commit([
+      { path: 'projects/acc-1', data: { name: 'Shop', aiSummaries: true } },
+      { path: 'projects/acc-2', data: { name: 'Food', aiSummaries: true } },
+      { path: 'projects/acc-3', data: { name: 'Bank' } },
+    ], 'owner'), 200);
+  });
+
+  async function recording(accountId) {
+    const phone = newPhone(accountId);
+    assert.equal(await commit(replayWrites(phone)), 200);
+    return phone;
+  }
+
+  // As saveSummary sends it. replayWrites keeps a recording 30 days.
+  const summary = (phone, uid, data = {}) => ({
+    path: `summaries/${phone.replayId}`,
+    data: {
+      accountId: phone.accountId, text: 'They added tea, then hit an error.',
+      model: 'claude-haiku-5-5', language: 'ar', createdAt: SERVER_TIME,
+      createdBy: uid,
+      expireAt: new Date(phone.startedAt.getTime() + 30 * DAY),
+      ...data,
+    },
+  });
+
+  test('an admin of the app saves one, and its admins read it', async () => {
+    const phone = await recording('acc-1');
+    const path = `summaries/${phone.replayId}`;
+    const admin = userToken(adminUid);
+
+    // Not written yet: missing, not refused.
+    assert.equal(await read(path, admin), 404);
+    assert.equal(await commit([summary(phone, adminUid)], admin), 200);
+    assert.equal(await read(path, admin), 200);
+    assert.equal(await read(path, userToken(ownerUid)), 200);
+    // Asked for again, it is replaced.
+    assert.equal(await commit([summary(phone, adminUid,
+      { text: 'A newer one.', language: 'en' })], admin), 200);
+
+    assert.equal(await read(path, userToken('stranger')), 403);
+    assert.equal(await read(path), 403);
+  });
+
+  test('only for an app whose owner agreed', async () => {
+    const phone = await recording('acc-3');
+    assert.equal(await commit([summary(phone, ownerUid)],
+      userToken(ownerUid)), 403);
+    // Its admins could still read the recording, but nobody saves this.
+    const other = await recording('acc-2');
+    assert.equal(await commit([summary(other, ownerUid)],
+      userToken(ownerUid)), 200);
+  });
+
+  test('only by an admin of that app, in their own name', async () => {
+    const admin = userToken(adminUid);
+    const theirs = await recording('acc-2');
+    assert.equal(await commit([summary(theirs, adminUid)], admin), 403);
+
+    const mine = await recording('acc-1');
+    assert.equal(await commit([summary(mine, ownerUid)], admin), 403);
+    // Filed under another app than the recording's.
+    assert.equal(await commit([summary(mine, adminUid,
+      { accountId: 'acc-2' })], userToken(ownerUid)), 403);
+    // The SDK, which has no account.
+    assert.equal(await commit([summary(mine, adminUid)]), 403);
+  });
+
+  test('its shape, and it goes when the recording goes', async () => {
+    const phone = await recording('acc-1');
+    const admin = userToken(adminUid);
+    for (const data of [
+      { language: 'fr' },
+      { text: '' },
+      { text: 'x'.repeat(4001) },
+      { model: 7 },
+      { createdAt: new Date(Date.now() - DAY) },
+      { expireAt: new Date(phone.startedAt.getTime() + 60 * DAY) },
+      { images: 'none' },
+    ]) {
+      assert.equal(await commit([summary(phone, adminUid, data)], admin), 403,
+        JSON.stringify(data).slice(0, 80));
+    }
+    // A recording that does not exist.
+    const ghost = { ...phone, replayId: `r-${hex()}` };
+    assert.equal(await commit([summary(ghost, adminUid)], admin), 403);
+  });
 });
 
 test('everything else is refused', async () => {

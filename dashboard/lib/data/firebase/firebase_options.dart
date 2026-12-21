@@ -11,6 +11,12 @@ const adasaOptions = FirebaseOptions(
   storageBucket: 'adasa-phase0.firebasestorage.app',
 );
 
+/// The reCAPTCHA Enterprise site key that App Check uses to vouch for the
+/// dashboard, so Firebase AI Logic lets it call Gemini. Not secret either:
+/// every page that uses one shows it. It works only on the project's
+/// Hosting domains (see AI summaries in ../DEVELOPMENT.md).
+const adasaRecaptchaSiteKey = '6LeSfU0uAAAAAMLgla-LSdBMhgmQQZzBepfqOkrx';
+
 /// Config for the local emulators (`--dart-define=USE_EMULATOR=true`).
 const emulatorOptions = FirebaseOptions(
   apiKey: 'demo-key',

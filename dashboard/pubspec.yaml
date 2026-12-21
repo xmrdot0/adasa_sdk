@@ -18,6 +18,15 @@ dependencies:
   firebase_storage: ^14.2.0
   # The browser's own gzip, to read recordings: dart:io has none on the web.
   web: ^1.1.1
+  # AI summaries call Anthropic's API, and Dart has no Anthropic SDK. Already
+  # here through Firebase; named so the code may use it.
+  http: ^1.7.0
+  # AI summaries by Gemini, on its free tier: Firebase AI Logic calls it for
+  # the project, so no admin needs a key.
+  firebase_ai: ^5.3.0
+  # Firebase AI Logic refuses calls that App Check has not vouched for.
+  # Already here through firebase_ai; named so the code may use it.
+  firebase_app_check: ^0.5.3
 
 dev_dependencies:
   flutter_test:

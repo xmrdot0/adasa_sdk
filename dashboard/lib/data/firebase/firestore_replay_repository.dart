@@ -18,12 +18,19 @@ const _maxChunks = 3;
 /// names the app, so every query here filters by `accountId`. The queries
 /// need the indexes in `firebase/firestore.indexes.json`.
 class FirestoreReplayRepository implements ReplayRepository {
-  FirestoreReplayRepository(this._db, {required this._storage});
+  FirestoreReplayRepository(
+    this._db, {
+    required this._storage,
+    required this._uid,
+  });
 
   final FirebaseFirestore _db;
 
   /// Only asked for when a recording is in Cloud Storage.
   final FirebaseStorage Function() _storage;
+
+  /// Who is signed in. The rules check that a summary names its writer.
+  final String? Function() _uid;
 
   CollectionReference<Map<String, dynamic>> get _replays =>
       _db.collection('replays');
@@ -174,6 +181,65 @@ class FirestoreReplayRepository implements ReplayRepository {
       for (final doc in snapshot.docs)
         EventItem.fromMap(doc.id, _plain(doc.data())),
     ];
+  }
+
+  @override
+  Stream<List<EventItem>> watchEvents(
+    String accountId, {
+    String? name,
+    int limit = 100,
+  }) {
+    var query = _events.where('accountId', isEqualTo: accountId);
+    if (name != null) query = query.where('name', isEqualTo: name);
+    return query
+        .orderBy('ts', descending: true)
+        .limit(limit)
+        .snapshots()
+        .map(
+          (snapshot) => [
+            for (final doc in snapshot.docs)
+              EventItem.fromMap(doc.id, _plain(doc.data())),
+          ],
+        );
+  }
+
+  @override
+  Future<bool> summariesAllowed(String accountId) async {
+    if (accountId.isEmpty || accountId.contains('/')) return false;
+    try {
+      final doc = await _db.doc('projects/$accountId').get();
+      return doc.data()?['aiSummaries'] == true;
+    } on FirebaseException catch (error) {
+      if (error.code == 'permission-denied') return false;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<SummaryItem?> summary(ReplayItem replay) async {
+    final doc = await _db.doc('summaries/${replay.id}').get();
+    final data = doc.data();
+    return data == null ? null : SummaryItem.fromMap(_plain(data));
+  }
+
+  @override
+  Future<void> saveSummary(ReplayItem replay, SummaryItem summary) async {
+    final uid = _uid();
+    if (uid == null) throw StateError('Not signed in.');
+    final expireAt = replay.expireAt;
+    if (expireAt == null) {
+      throw StateError('The recording does not say when it is deleted.');
+    }
+    await _db.doc('summaries/${replay.id}').set({
+      'accountId': replay.accountId,
+      'text': summary.text,
+      'model': summary.model,
+      'language': summary.language,
+      'createdAt': FieldValue.serverTimestamp(),
+      'createdBy': uid,
+      // Gone with the recording, once a TTL policy deletes both.
+      'expireAt': Timestamp.fromDate(expireAt),
+    });
   }
 }
 

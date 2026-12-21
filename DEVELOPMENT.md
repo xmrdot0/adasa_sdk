@@ -115,7 +115,8 @@ them.
    ```json
    { "collectionGroup": "replays", "fieldPath": "expireAt", "ttl": true, "indexes": [] },
    { "collectionGroup": "segments", "fieldPath": "expireAt", "ttl": true, "indexes": [] },
-   { "collectionGroup": "chunks", "fieldPath": "expireAt", "ttl": true, "indexes": [] }
+   { "collectionGroup": "chunks", "fieldPath": "expireAt", "ttl": true, "indexes": [] },
+   { "collectionGroup": "summaries", "fieldPath": "expireAt", "ttl": true, "indexes": [] }
    ```
 
 3. To keep files in Storage instead, which costs less per GB: in the
@@ -140,6 +141,9 @@ them.
   shows that ID to an account without access.
 * An app's name in the dashboard: `projects/<accountId>`, field `name`.
   Without one, the dashboard shows the account ID.
+* AI summaries for an app: `projects/<accountId>`, field `aiSummaries: true`
+  (a boolean), once the app's owner agreed (see "AI summaries"). Without it,
+  the rules refuse to save a summary and the dashboard sends nothing.
 * Settings for an app go in `config/<accountId>`, field `replay`: `record`,
   `kill`, `sampleRate`, `maskLevel`, `maxFps`, `width`, `quality`,
   `segmentSec`, `wifiOnly`. They are read at launch and when the app comes
@@ -148,13 +152,83 @@ them.
 ## Dashboard
 
 `dashboard/` is a Flutter web app, made the way Nabd's dashboard is: sign in
-with email and password, an admin check, then the recordings of one app.
+with email and password, an admin check, then one app's recordings and
+events.
 
 | Page | What it does |
 |---|---|
 | Recordings | Newest first. All, with errors, of one user, or with one screen: one filter at a time, as each has its own index |
-| Player | The frames in order, each kept until the next. Touches as fading circles, rage taps (3 in a second in one place) in red. The bar and the list: screens white, events orange, problems red; a line or a click on the bar goes to its moment. Space plays, ← and → move 5 seconds. A button copies a link to the moment |
+| Events | As in Nabd: the app's events as they arrive, newest first, or only those with one exact name. One opens to show its props, phone and IDs, and to play its moment or open its user |
+| Player | The frames in order, each kept until the next. Touches as fading circles, rage taps (3 in a second in one place) in red. The bar and the list: screens white, events orange, problems red; a line or a click on the bar goes to its moment. Space plays, ← and → move 5 seconds. A button copies a link to the moment. Above the list, the AI summary |
 | User | Their recordings and latest events. Someone who never signed in is known by one install's anonymous ID |
+
+### AI summaries
+
+The plan's session summary (phase 5): a model writes three to five sentences
+about a recording (what the user wanted, where they stopped, and what got in
+their way), in Arabic, or English if the admin chooses. Gemini 3.5
+Flash-Lite writes them, through Firebase AI Logic, on Gemini's free tier
+(Gemini 3.8 Flash, also free, was overloaded or timed out when tried). Claude
+Haiku 5.5, with each admin's own key, is the other choice (below).
+
+* **What is sent:** the recording's timeline as text
+  (`dashboard/lib/ai/session_timeline.dart`): its length, the phone, whether
+  someone was signed in, and in time order the screens with their tap
+  counts, events with their props, errors and rage taps. Never the frames,
+  user IDs or user properties. Emails, and numbers of nine digits or more,
+  become `[email]` and `[number]` first. Custom props may still hold personal
+  data the app put there.
+* **Off by default:** Google runs Gemini (and Anthropic, Claude) outside
+  Saudi Arabia, so an app gets summaries only once its owner agreed,
+  recorded as `aiSummaries: true` on `projects/<accountId>`. The rules check
+  it before a summary is saved, and the dashboard sends nothing for an app
+  without it.
+* **Free tier, test recordings only:** on the Spark plan, Firebase AI Logic
+  uses the Gemini Developer API's free tier: no key, no bill, and limits
+  Google may change. On that tier Google uses what is sent, and what Gemini
+  answers, to improve its products, and people at Google may read it; its
+  terms ask that no personal information is sent. So summarize test
+  recordings only until the project is on Blaze, where Google does not use
+  them. The dashboard's "AI summaries" dialog (the sparkles button) says so.
+* **App Check:** Firebase refuses calls to Gemini that App Check has not
+  vouched for (enforced in every project since November 2026). The dashboard
+  gets its tokens from reCAPTCHA Enterprise, free up to 10,000 checks a
+  month, with the site key in `adasaRecaptchaSiteKey`
+  (`dashboard/lib/data/firebase/firebase_options.dart`). It is not secret.
+  To make one, once:
+  1. [Google Cloud console, reCAPTCHA](https://console.cloud.google.com/security/recaptcha?project=adasa-phase0):
+     enable the API if asked, then create a key of type Web for the domains
+     `adasa-phase0.web.app` and `adasa-phase0.firebaseapp.com`, without the
+     checkbox challenge. Never add `localhost`.
+  2. [Firebase console, App Check, Apps](https://console.firebase.google.com/project/adasa-phase0/appcheck/apps):
+     register the web app with reCAPTCHA Enterprise and that key.
+  3. Put the key in `adasaRecaptchaSiteKey` and publish the dashboard.
+
+  Until then every summary fails with an App Check error. On `localhost`
+  reCAPTCHA does not vouch for the page: summaries there need App Check's
+  debug provider, which is not set up.
+* **Once per recording:** opening a recording that has no summary writes one
+  and saves it in `summaries/{replayId}`, for every admin of the app. The
+  refresh button writes it again, for a recording that grew since. To build
+  the timeline the dashboard downloads all of the recording's segments, but
+  uses only their touches.
+
+Firebase AI Logic was turned on once for the project's web app (`firebase
+init ailogic`). The model is `GeminiSummarizer`
+(`dashboard/lib/data/firebase/gemini_summarizer.dart`), and both models get
+the same instructions (`dashboard/lib/ai/summary_prompt.dart`).
+
+Claude instead: pass `claudeWithOwnKey()`
+(`dashboard/lib/ai/anthropic_summarizer.dart`) as the model in
+`dashboard/lib/main.dart`. Each admin then gives their own Anthropic API key
+in "AI summaries". It stays in that browser's local storage until they
+remove it or sign out, and goes only to Anthropic: the browser calls the API
+itself, with the `anthropic-dangerous-direct-browser-access` header that
+allows a person's own key in a page. The plan estimates under $1 for 1,000
+summaries, billed to the key's owner.
+
+Another backend implements `Summarizer` (`dashboard/lib/ai/summarizer.dart`)
+for the model it runs, and returns it from `dashboard/lib/data/connect.dart`.
 
 The player fetches the segment it needs and the next one, and keeps only a few
 around the current moment, so long recordings do not fill the browser.
@@ -174,6 +248,11 @@ cd dashboard && flutter build web --output=../firebase/hosting
 cd ../firebase && firebase deploy --only hosting
 ```
 
+After adding a package with web code (a Firebase plugin, say), run `flutter
+clean` in `dashboard/` first. The build for `../firebase/hosting` keeps its
+own list of web plugins and may not notice the new one, which then silently
+does nothing: App Check went missing this way once.
+
 To work on it, from `dashboard/`, against the same project:
 
 ```sh
@@ -185,8 +264,9 @@ Against the emulators instead: `flutter run -d chrome
 auth,firestore,storage --project demo-adasa` in `firebase/`.
 
 Not in it yet: a picture of each recording in the list, filters by device or
-version, speeds and skipping idle time (phase 2 in the plan), and recording
-settings, which are set in the console for now.
+version, speeds and skipping idle time (phase 2 in the plan), recording
+settings, which are set in the console for now, and the summary in the list
+of recordings.
 
 ## Test
 
@@ -202,8 +282,14 @@ a browser too (any Chromium; here, Brave):
 ```sh
 cd dashboard
 CHROME_EXECUTABLE="/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" \
-  flutter test --platform chrome test/adz_test.dart test/timeline_test.dart
+  flutter test --platform chrome test/adz_test.dart test/timeline_test.dart \
+  test/session_timeline_test.dart test/anthropic_summarizer_test.dart \
+  test/gemini_summarizer_test.dart
 ```
+
+The tests never call a model: `anthropic_summarizer_test.dart` checks the
+request and each kind of answer against a mock client, and
+`gemini_summarizer_test.dart` each kind of Gemini answer and failure.
 
 `dashboard/test/fixtures/sdk_segment.dart` is a segment made by the SDK's own
 `SegmentBuilder`. If the `.adz` format changes, make it again.
@@ -234,6 +320,12 @@ people's screens:
   view log, phase 1), and anyone can create an account on it: access comes
   only from `admins/`, which only the console can write.
 * Nothing deletes recordings after 30 days on the free plan.
+* AI summaries use Gemini's free tier, where Google may use what is sent:
+  test recordings only. And App Check stops other sites from using the
+  project's Gemini, not someone on the dashboard's own page, who needs no
+  admin rights to call it. Real recordings need a paid model, the call on
+  the server (phase 1), and the customer's consent in the contract before
+  `aiSummaries` is set.
 * Masking has unit tests, not the OCR check over real screens that the plan
   asks for. That test needs a control: a frame with masking off must be
   readable, or a pass means nothing.

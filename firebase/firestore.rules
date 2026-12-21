@@ -29,7 +29,14 @@
 //   quality, segmentSec, wifiOnly}, updatedAt. Admins write it, the SDK reads
 //   it. Anyone with the app's key can read it, so no secrets in here.
 // projects/{accountId}
-//   name. Names for the dashboard, added by hand in the console.
+//   name, aiSummaries (optional). Added by hand in the console: names for the
+//   dashboard, and aiSummaries: true once the app's owner agreed to have its
+//   recordings summarized by an AI model that runs outside Saudi Arabia.
+// summaries/{replayId}
+//   accountId, text, model, language (ar|en), createdAt, createdBy, expireAt.
+//   What the model wrote about a recording, from its timeline as text. Saved
+//   by an admin of the app, only once the app's owner agreed. Goes when the
+//   recording goes.
 // admins/{Firebase Auth uid}
 //   owner: true (every app), or accounts: [accountId, ...] (those apps only).
 //   Added by hand in the console: no client can write here.
@@ -357,6 +364,30 @@ service cloud.firestore {
         && d.updatedAt == request.time;
     }
 
+    // A summary belongs to its recording's app, and to an app whose owner
+    // agreed to AI summaries. It names the admin who had it written.
+    function isValidSummary(replayId) {
+      let d = request.resource.data;
+      let replay = /databases/$(database)/documents/replays/$(replayId);
+      let project = /databases/$(database)/documents/projects/$(d.accountId);
+      return hasShape(['accountId', 'text', 'model', 'language', 'createdAt',
+                       'createdBy', 'expireAt'], [])
+        && isReplayId(replayId)
+        && hasValidAccount()
+        && isAdminOf(d.accountId)
+        && exists(replay)
+        && get(replay).data.accountId == d.accountId
+        && exists(project)
+        && get(project).data.get('aiSummaries', false) == true
+        && isText(d.text, 4000)
+        && isText(d.model, 64)
+        && d.language in ['ar', 'en']
+        && d.createdAt == request.time
+        && d.createdBy == request.auth.uid
+        && d.expireAt is timestamp
+        && d.expireAt <= get(replay).data.expireAt;
+    }
+
     // An account can check whether it is an admin, and nothing more.
     match /admins/{uid} {
       allow get: if request.auth != null && request.auth.uid == uid;
@@ -429,6 +460,14 @@ service cloud.firestore {
             && request.resource.data.accountId == resource.data.accountId;
         }
       }
+    }
+
+    // Read through the recording's app, so one not written yet is simply
+    // missing. Written again when an admin asks for a new one.
+    match /summaries/{replayId} {
+      allow get: if isAdminOf(get(
+        /databases/$(database)/documents/replays/$(replayId)).data.accountId);
+      allow create, update: if isValidSummary(replayId);
     }
   }
 }

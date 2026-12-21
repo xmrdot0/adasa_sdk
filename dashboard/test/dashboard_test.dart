@@ -1,6 +1,9 @@
 @TestOn('vm')
 library;
 
+import 'package:adasa_dashboard/ai/ai_settings.dart';
+import 'package:adasa_dashboard/ai/settings_store.dart';
+import 'package:adasa_dashboard/ai/summarizer.dart';
 import 'package:adasa_dashboard/app.dart';
 import 'package:adasa_dashboard/data/models.dart';
 import 'package:flutter/material.dart';
@@ -18,16 +21,28 @@ void main() {
     WidgetTester tester, {
     String? uid = 'uid-1',
     bool admin = true,
+    bool summariesOn = false,
+    AiSetup? ai,
   }) async {
     tester.view
       ..physicalSize = const Size(1400, 900)
       ..devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    repository = FakeRepository(admin: admin);
+    repository = FakeRepository(admin: admin, summariesOn: summariesOn);
     await tester.pumpWidget(
-      DashboardApp(auth: FakeAuth(uid), repository: repository),
+      DashboardApp(auth: FakeAuth(uid), repository: repository, ai: ai),
     );
     await tester.pumpAndSettle();
+  }
+
+  /// AI summaries by [model] behind an admin's own key, and [apiKey] already
+  /// given.
+  AiSetup aiWith(FakeSummarizer model, {String? apiKey}) {
+    final settings = AiSettings(MemoryStore());
+    if (apiKey != null) {
+      settings.save(apiKey: apiKey, language: SummaryLanguage.arabic);
+    }
+    return (settings: settings, model: ownKeyModel(model));
   }
 
   /// The time under the screen: "0:02 / 0:03".
@@ -219,5 +234,136 @@ void main() {
     await tester.tap(find.byTooltip('Play this moment').first);
     await tester.pumpAndSettle();
     expect(clock(tester), '0:02 / 0:03');
+  });
+
+  testWidgets('the events page lists events, by name, and plays a moment', (
+    tester,
+  ) async {
+    await start(tester);
+    await tester.tap(find.text('Events'));
+    await tester.pumpAndSettle();
+
+    expect(repository.watchedNames, [null]);
+    for (final name in ['Screen Viewed', 'Error', 'Added To Cart']) {
+      expect(find.text(name), findsOneWidget);
+    }
+    expect(
+      find.textContaining('user-1 · Pixel 9 · android 15'),
+      findsNWidgets(3),
+    );
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Exact event name, then Enter'),
+      ' Error ',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(repository.watchedNames.last, 'Error');
+    expect(find.text('Added To Cart'), findsNothing);
+
+    // Opened, it shows what the event carried, and goes to its moment.
+    await tester.tap(find.text('Error'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bad state: no cart'), findsOneWidget);
+    await tester.tap(find.text('Play this moment'));
+    await tester.pumpAndSettle();
+    expect(clock(tester), '0:02 / 0:03');
+  });
+
+  testWidgets('the player summarizes a recording once, and keeps it', (
+    tester,
+  ) async {
+    final model = FakeSummarizer();
+    await start(tester, summariesOn: true, ai: aiWith(model, apiKey: 'sk-1'));
+    await openRecording(tester);
+
+    expect(find.text('AI summary'), findsOneWidget);
+    expect(find.text(model.text), findsOneWidget);
+    expect(model.timelines, hasLength(1));
+    expect(repository.saved?.text, model.text);
+
+    // Opened again, the saved one shows.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await openRecording(tester);
+    expect(find.text(model.text), findsOneWidget);
+    expect(model.timelines, hasLength(1));
+  });
+
+  testWidgets('no summary for an app whose owner has not agreed', (
+    tester,
+  ) async {
+    final model = FakeSummarizer();
+    await start(tester, ai: aiWith(model, apiKey: 'sk-1'));
+    await openRecording(tester);
+
+    expect(find.text('AI summaries are off for this app.'), findsOneWidget);
+    expect(model.timelines, isEmpty);
+  });
+
+  testWidgets('the key is given in AI summaries, and goes on sign out', (
+    tester,
+  ) async {
+    final model = FakeSummarizer();
+    final ai = aiWith(model);
+    await start(tester, summariesOn: true, ai: ai);
+    await openRecording(tester);
+    expect(find.textContaining('Add your Anthropic API key'), findsOneWidget);
+
+    await tester.tap(find.text('Set up'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Your Anthropic API key'),
+      'sk-ant-secret-1234',
+    );
+    await tester.tap(find.text('English'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(ai.settings.apiKey, 'sk-ant-secret-1234');
+    expect(find.text(model.text), findsOneWidget);
+    expect(model.languages, [SummaryLanguage.english]);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Sign out'));
+    await tester.pumpAndSettle();
+    expect(ai.settings.apiKey, isNull);
+  });
+
+  testWidgets('the backend\'s model summarizes with no key to give', (
+    tester,
+  ) async {
+    final model = FakeSummarizer();
+    final ai = (
+      settings: AiSettings(MemoryStore()),
+      model: backendModel(model),
+    );
+    await start(tester, summariesOn: true, ai: ai);
+    await openRecording(tester);
+
+    expect(find.text(model.text), findsOneWidget);
+    expect(find.byTooltip('Summarize again'), findsOneWidget);
+
+    // The settings name the model and its terms, and ask for no key.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('AI summaries'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Gemini, by Google'), findsOneWidget);
+    expect(find.text('Free tier: test recordings only.'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      findsNothing,
+    );
+    expect(find.text('Remove key'), findsNothing);
+
+    await tester.tap(find.text('English'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(ai.settings.language, SummaryLanguage.english);
   });
 }

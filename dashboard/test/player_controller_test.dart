@@ -70,6 +70,19 @@ class SegmentsRepository implements ReplayRepository {
   @override
   Future<List<EventItem>> userEvents(UserRef user, {int limit = 100}) =>
       throw UnimplementedError();
+  @override
+  Stream<List<EventItem>> watchEvents(
+    String accountId, {
+    String? name,
+    int limit = 100,
+  }) => throw UnimplementedError();
+  @override
+  Future<bool> summariesAllowed(String accountId) => throw UnimplementedError();
+  @override
+  Future<SummaryItem?> summary(ReplayItem replay) => throw UnimplementedError();
+  @override
+  Future<void> saveSummary(ReplayItem replay, SummaryItem summary) =>
+      throw UnimplementedError();
 }
 
 /// Frame `t` of segment `seq`: frames at its start and 10 s in.

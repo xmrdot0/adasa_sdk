@@ -109,6 +109,15 @@ What the next server must give the dashboard, to an admin of the app only:
   planned: short-lived read URLs, and a log of who watched what.
 * The events of a recording (`replayId`, oldest first), and a user's latest
   events (`profileId`, newest first).
+* An app's latest events as they arrive, newest first, all or of one name.
+* Whether the app's owner agreed to AI summaries, and a recording's summary:
+  read it, and save one (text, model, language), refused unless they agreed.
+  The writer and the time come from the server, and it is deleted with the
+  recording.
+* The AI model that writes summaries. On Firebase, Gemini through Firebase
+  AI Logic, which App Check limits to the dashboard's own pages, though not
+  to its admins. A server should let only admins of an app that agreed call
+  it.
 
 ## Settings (`AdasaConfigSource`)
 

@@ -7,6 +7,16 @@ import 'dart:math' as math;
 import '../data/models.dart';
 import 'adz.dart';
 
+/// "1:05", or "1:02:05" past an hour.
+String formatClock(int ms) {
+  final seconds = (ms / 1000).floor();
+  String two(int n) => n.toString().padLeft(2, '0');
+  final h = seconds ~/ 3600;
+  final m = seconds ~/ 60 % 60;
+  final s = seconds % 60;
+  return h > 0 ? '$h:${two(m)}:${two(s)}' : '$m:${two(s)}';
+}
+
 /// The colours of the bar: screens, events, problems, and the SDK's own.
 enum MarkKind { screen, event, problem, info }
 
