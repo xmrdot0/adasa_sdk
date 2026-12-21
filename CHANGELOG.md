@@ -1,3 +1,7 @@
+## 0.1.1
+
+* The package links to its source on GitHub. Nothing changes for your app.
+
 ## 0.1.0
 
 * First version, for testing (phase 0).

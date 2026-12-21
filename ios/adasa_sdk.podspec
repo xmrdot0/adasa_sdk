@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'adasa_sdk'
-  s.version          = '0.1.0'
+  s.version          = '0.1.1'
   s.summary          = 'Session replay for Flutter, masked on the device.'
   s.description      = <<-DESC
 Encodes masked frames for the Adasa session replay SDK.

@@ -1,6 +1,7 @@
 name: adasa_sdk
 description: "Session replay SDK for Flutter: records what users see and tap in your Android and iOS app, with sensitive data hidden on the device first."
-version: 0.1.0
+version: 0.1.1
+repository: https://github.com/xmrdot0/adasa_sdk
 
 # Firebase client keys are meant to ship inside apps.
 false_secrets:
