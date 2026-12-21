@@ -1,0 +1,3 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- No permissions: the SDK adds none to the app. -->
+</manifest>

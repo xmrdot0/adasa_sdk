@@ -1,0 +1,8 @@
+{
+  "name": "adasa-firebase",
+  "private": true,
+  "description": "Security rules of the Adasa phase 0 backend, and their tests.",
+  "scripts": {
+    "test": "firebase emulators:exec --only firestore,storage --project demo-adasa \"node --test test/*.test.mjs\""
+  }
+}

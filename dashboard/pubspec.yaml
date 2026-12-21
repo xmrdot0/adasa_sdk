@@ -1,0 +1,28 @@
+name: adasa_dashboard
+description: "Adasa dashboard: plays the recordings the SDK sends."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.12.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # The same three as Nabd's dashboard: the app, its data, and signing in.
+  firebase_core: ^5.3.0
+  cloud_firestore: ^7.3.0
+  firebase_auth: ^7.1.0
+  # Recordings kept in Cloud Storage, once the project is on Blaze
+  # (adasaSegmentsInStorage in the SDK).
+  firebase_storage: ^14.2.0
+  # The browser's own gzip, to read recordings: dart:io has none on the web.
+  web: ^1.1.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

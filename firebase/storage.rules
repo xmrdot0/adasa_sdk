@@ -1,0 +1,53 @@
+// Phase 0 prototype. The SDK uploads segment files without signing in and
+// never reads them. Admins of the app (firestore.rules, admins/{uid}) can
+// download them in the dashboard. Nobody can list or delete them: the bucket's
+// lifecycle rule deletes them 30 days after upload (DEVELOPMENT.md).
+//
+// replays/{accountId}/{yyyy}/{mm}/{dd}/{replayId}/{seq}.adz
+//   application/octet-stream, at most 2 MB, with metadata accountId, replayId
+//   and seq that match the path. The .adz format is in BACKEND.md.
+//
+// Known limit: anyone with the app's API key can upload files that look like
+// segments. Phase 1 uploads go through signed URLs from the server.
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAdminOf(accountId) {
+      let path = /databases/(default)/documents/admins/$(request.auth.uid);
+      return request.auth != null
+        && firestore.exists(path)
+        && (firestore.get(path).data.get('owner', false) == true
+            || accountId in firestore.get(path).data.get('accounts', []));
+    }
+
+    function isValidSegmentFile(accountId, year, month, day, replayId, file) {
+      let meta = request.resource.metadata;
+      return accountId.matches('^[A-Za-z0-9_.-]{1,64}$')
+        && year.matches('^[0-9]{4}$')
+        && month.matches('^[0-9]{2}$')
+        && day.matches('^[0-9]{2}$')
+        && replayId.matches('^r-[0-9a-f]{32}$')
+        && file.matches('^[0-9]{1,4}[.]adz$')
+        && request.resource.size > 0
+        && request.resource.size <= 2 * 1024 * 1024
+        && request.resource.contentType == 'application/octet-stream'
+        && meta != null
+        && meta.keys().hasOnly(['accountId', 'replayId', 'seq'])
+        && meta.accountId == accountId
+        && meta.replayId == replayId
+        && meta.seq + '.adz' == file;
+    }
+
+    match /replays/{accountId}/{year}/{month}/{day}/{replayId}/{file} {
+      allow get: if isAdminOf(accountId);
+      allow create: if isValidSegmentFile(
+        accountId, year, month, day, replayId, file);
+      // A try whose answer was lost is sent again, soon after. Later, a file
+      // cannot be replaced.
+      allow update: if isValidSegmentFile(
+          accountId, year, month, day, replayId, file)
+        && resource.timeCreated > request.time - duration.value(10, 'm');
+    }
+  }
+}

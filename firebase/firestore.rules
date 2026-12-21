@@ -1,0 +1,434 @@
+// Phase 0 prototype, built on Nabd's rules. The SDK writes without signing in
+// and reads nothing but its settings. Signed in to the dashboard, the owner can
+// read every app's data, and a company admin their own apps' data. Nobody can
+// change collected data. Everything not listed here is denied.
+//
+// events/{32 hex}        create only
+//   As Nabd: accountId, type (event|login), name (events), ts, receivedAt,
+//   expireAt, anonId, identity (optional), profileId, props, device{}, app{}
+//   (optional), items[] (charged events), session (optional), sdk{name,v}.
+//   Adds replayId and replayMs (optional): where the event falls on a
+//   recording.
+// profiles/{anonId | u_accountId:identity}
+//   As Nabd: accountId, identity, anonIds[], properties{}, devices{}, lastSeen.
+// identities/{u_accountId:identity}, anon/{anonId}
+//   As Nabd.
+// replays/{r- and 32 hex}
+//   accountId, sessionId, anonId, deviceId, identity (once signed in),
+//   startedAt, endedAt, durationMs, lastSeq, platform, osVersion, model,
+//   appVersion, codec, sdk{name,v}, screens[], hasError, expireAt, updatedAt.
+//   Written again with every segment. Who it belongs to never changes.
+// replays/{id}/segments/{seq}
+//   accountId, seq, path or chunks, bytes, frames, startTs, endTs, codec, w, h,
+//   expireAt, receivedAt. The file itself is in Storage at `path`
+//   (storage.rules), or, on the free plan, in `chunks` pieces below.
+// replays/{id}/segments/{seq}/chunks/{0, 1, 2}
+//   accountId, data (bytes), expireAt. In order, the pieces are the file.
+// config/{accountId}
+//   accountId, replay{record, kill, sampleRate, maskLevel, maxFps, width,
+//   quality, segmentSec, wifiOnly}, updatedAt. Admins write it, the SDK reads
+//   it. Anyone with the app's key can read it, so no secrets in here.
+// projects/{accountId}
+//   name. Names for the dashboard, added by hand in the console.
+// admins/{Firebase Auth uid}
+//   owner: true (every app), or accounts: [accountId, ...] (those apps only).
+//   Added by hand in the console: no client can write here.
+//
+// Known limits, as in Nabd: anyone who has the app's API key can write data as
+// any user of that app, and values inside props and properties are not
+// checked one by one. Phase 1 puts a server in front.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Who is signed in to the dashboard. The owner sees every app.
+    function isOwnerAdmin() {
+      let path = /databases/$(database)/documents/admins/$(request.auth.uid);
+      return request.auth != null && exists(path)
+        && get(path).data.get('owner', false) == true;
+    }
+
+    // A company admin, for one of their own apps.
+    function isCompanyAdmin(accountId) {
+      let path = /databases/$(database)/documents/admins/$(request.auth.uid);
+      return request.auth != null && exists(path)
+        && accountId in get(path).data.get('accounts', []);
+    }
+
+    function isAdminOf(accountId) {
+      return isOwnerAdmin() || isCompanyAdmin(accountId);
+    }
+
+    function isText(value, max) {
+      return value is string && value.size() > 0 && value.size() <= max;
+    }
+
+    function isOptionalText(map, key, max) {
+      return !(key in map) || isText(map[key], max);
+    }
+
+    function isAnonId(value) {
+      return value is string && value.matches('^a-[0-9a-f]{32}$');
+    }
+
+    function isDeviceId(value) {
+      return value is string && value.matches('^d-[0-9a-f]{32}$');
+    }
+
+    function isReplayId(value) {
+      return value is string && value.matches('^r-[0-9a-f]{32}$');
+    }
+
+    function isAccountId(value) {
+      return value is string && value.matches('^[A-Za-z0-9_.-]{1,64}$');
+    }
+
+    // u_<accountId>:<identity>. The identity is URL-encoded, so it never holds
+    // a ':'.
+    function isUserKey(value, accountId) {
+      return isText(value, 1500)
+        && value.matches('^u_[A-Za-z0-9_.-]+:[^:]+$')
+        && value.split(':')[0] == 'u_' + accountId;
+    }
+
+    function hasShape(required, optional) {
+      let keys = request.resource.data.keys();
+      return keys.hasAll(required)
+        && keys.hasOnly(required.concat(optional));
+    }
+
+    function hasValidAccount() {
+      return isAccountId(request.resource.data.accountId);
+    }
+
+    function isValidSdk(sdk) {
+      return sdk is map
+        && sdk.keys().hasOnly(['name', 'v'])
+        && isText(sdk.name, 32)
+        && isText(sdk.v, 32);
+    }
+
+    // Phone details. Every value is optional text except os, and all are
+    // short. Nothing here identifies a person.
+    function isValidDevice(device) {
+      return device is map
+        && device.keys().hasOnly(['id', 'os', 'osv', 'model', 'brand',
+                                  'physical', 'lang', 'tz', 'tzOffset'])
+        && isText(device.os, 32)
+        && isOptionalText(device, 'id', 64)
+        && isOptionalText(device, 'osv', 64)
+        && isOptionalText(device, 'model', 64)
+        && isOptionalText(device, 'brand', 64)
+        && (!('physical' in device) || device.physical is bool)
+        && isOptionalText(device, 'lang', 64)
+        && isOptionalText(device, 'tz', 64)
+        && (!('tzOffset' in device)
+              || (device.tzOffset is int
+                  && device.tzOffset >= -1440 && device.tzOffset <= 1440));
+    }
+
+    function isValidApp(app) {
+      return app is map
+        && app.keys().hasOnly(['v', 'build', 'id'])
+        && isOptionalText(app, 'v', 64)
+        && isOptionalText(app, 'build', 64)
+        && isOptionalText(app, 'id', 64);
+    }
+
+    // The SDK only ever adds to these lists, one ID at a time.
+    function growsByOne(field) {
+      let before = resource.data.get(field, []);
+      let after = request.resource.data.get(field, []);
+      return after.hasAll(before) && after.size() <= before.size() + 1;
+    }
+
+    // No write can take away a whole section of a profile, or any phone.
+    function keepsProfile() {
+      let before = resource.data;
+      let after = request.resource.data;
+      let oldDevices = before.get('devices', {});
+      let newDevices = after.get('devices', {});
+      return after.keys().hasAll(before.keys())
+        && newDevices.keys().hasAll(oldDevices.keys())
+        && newDevices.diff(oldDevices).affectedKeys().size() <= 1
+        && after.get('properties', {}).diff(before.get('properties', {}))
+             .removedKeys().size() <= 1
+        && growsByOne('anonIds');
+    }
+
+    function keepsOwner() {
+      return !request.resource.data.diff(resource.data).affectedKeys()
+        .hasAny(['accountId', 'identity']);
+    }
+
+    // Older than the data is kept, or from the future, is not a real event.
+    // Two days of slack for a phone whose clock is wrong.
+    function hasSaneTimes() {
+      let data = request.resource.data;
+      return data.ts > request.time - duration.value(90, 'd')
+        && data.ts < request.time + duration.value(2, 'd')
+        && data.expireAt < request.time + duration.value(93, 'd');
+    }
+
+    function isValidEvent() {
+      let data = request.resource.data;
+      return hasShape(
+          ['accountId', 'type', 'ts', 'receivedAt', 'expireAt', 'anonId',
+           'profileId', 'props', 'device', 'sdk'],
+          ['name', 'identity', 'app', 'items', 'session', 'replayId',
+           'replayMs'])
+        && hasValidAccount()
+        && data.type in ['event', 'login']
+        && (data.type != 'event' || isText(data.get('name', ''), 120))
+        && (data.type != 'login' || 'identity' in data)
+        && isOptionalText(data, 'identity', 200)
+        && data.ts is timestamp
+        && data.receivedAt == request.time
+        && data.expireAt is timestamp
+        && isAnonId(data.anonId)
+        && (('identity' in data)
+              ? isUserKey(data.profileId, data.accountId)
+              : data.profileId == data.anonId)
+        && data.props is map
+        && data.props.size() <= (data.type == 'login' ? 256 : 50)
+        && isValidDevice(data.device)
+        && (!('app' in data) || isValidApp(data.app))
+        && (!('items' in data)
+              || (data.items is list && data.items.size() <= 50))
+        && isOptionalText(data, 'session', 64)
+        && (!('replayId' in data) || isReplayId(data.replayId))
+        && (!('replayMs' in data)
+              || (data.replayMs is int
+                  && data.replayMs >= 0 && data.replayMs <= 7200000))
+        && isValidSdk(data.sdk);
+    }
+
+    function isValidProfile(profileId) {
+      let data = request.resource.data;
+      return hasShape(['accountId', 'lastSeen'],
+                      ['identity', 'anonIds', 'properties', 'devices'])
+        && hasValidAccount()
+        && data.lastSeen == request.time
+        && (('identity' in data)
+              ? isUserKey(profileId, data.accountId)
+                && isText(data.identity, 200)
+              : isAnonId(profileId))
+        && data.get('anonIds', []) is list
+        && data.get('anonIds', []).size() <= 500
+        && data.get('properties', {}) is map
+        && data.get('properties', {}).size() <= 256
+        && data.get('devices', {}) is map
+        && data.get('devices', {}).size() <= 50;
+    }
+
+    function isValidIdentity(key) {
+      let data = request.resource.data;
+      return hasShape(['accountId', 'identity', 'anonIds', 'updatedAt'], [])
+        && hasValidAccount()
+        && isUserKey(key, data.accountId)
+        && isText(data.identity, 200)
+        && data.anonIds is list
+        && data.anonIds.size() <= 500
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAnonLink(anonId) {
+      let data = request.resource.data;
+      return hasShape(['accountId', 'identity', 'profileId', 'linkedAt'], [])
+        && hasValidAccount()
+        && isAnonId(anonId)
+        && isText(data.identity, 200)
+        && isUserKey(data.profileId, data.accountId)
+        && data.linkedAt == request.time;
+    }
+
+    // A recording. Segments can wait on the phone for 7 days before they are
+    // sent, and a recording lasts 60 minutes at most.
+    function isValidReplay(replayId) {
+      let d = request.resource.data;
+      return hasShape(
+          ['accountId', 'sessionId', 'anonId', 'deviceId', 'startedAt',
+           'endedAt', 'durationMs', 'lastSeq', 'platform', 'codec', 'sdk',
+           'expireAt', 'updatedAt'],
+          ['identity', 'osVersion', 'model', 'appVersion', 'screens',
+           'hasError'])
+        && isReplayId(replayId)
+        && hasValidAccount()
+        && isText(d.sessionId, 64)
+        && isAnonId(d.anonId)
+        && isDeviceId(d.deviceId)
+        && isOptionalText(d, 'identity', 200)
+        && d.startedAt is timestamp
+        && d.startedAt > request.time - duration.value(8, 'd')
+        && d.startedAt < request.time + duration.value(2, 'd')
+        && d.endedAt is timestamp
+        && d.endedAt >= d.startedAt
+        && d.durationMs is int
+        && d.durationMs >= 0 && d.durationMs <= 7200000
+        && d.lastSeq is int && d.lastSeq >= 0 && d.lastSeq <= 1000
+        && isText(d.platform, 32)
+        && isOptionalText(d, 'osVersion', 64)
+        && isOptionalText(d, 'model', 64)
+        && isOptionalText(d, 'appVersion', 64)
+        && d.codec in ['webp', 'jpeg', 'none']
+        && isValidSdk(d.sdk)
+        && (!('screens' in d) || (d.screens is list && d.screens.size() <= 200))
+        && (!('hasError' in d) || d.hasError == true)
+        && d.expireAt is timestamp
+        && d.expireAt <= d.startedAt + duration.value(31, 'd')
+        && d.updatedAt == request.time;
+    }
+
+    // Who a recording belongs to is fixed by its first segment. Signing in
+    // during it adds the identity once.
+    function keepsReplay() {
+      let before = resource.data;
+      let after = request.resource.data;
+      return !after.diff(before).affectedKeys().hasAny(
+            ['accountId', 'sessionId', 'anonId', 'deviceId', 'startedAt'])
+        && (!('identity' in before)
+              || after.get('identity', '') == before.identity)
+        && after.keys().hasAll(before.keys())
+        && after.lastSeq >= before.lastSeq;
+    }
+
+    // One piece of a recording, indexed in the same batch as the recording.
+    // Its file is in Storage (path) or in Firestore (chunks), never both.
+    function isValidSegment(replayId, seq) {
+      let d = request.resource.data;
+      let replay = /databases/$(database)/documents/replays/$(replayId);
+      return hasShape(
+          ['accountId', 'seq', 'bytes', 'frames', 'startTs', 'endTs',
+           'codec', 'w', 'h', 'expireAt', 'receivedAt'], ['path', 'chunks'])
+        && ('path' in d) != ('chunks' in d)
+        && seq.matches('^[0-9]{1,4}$')
+        && d.seq == int(seq)
+        && hasValidAccount()
+        && existsAfter(replay)
+        && getAfter(replay).data.accountId == d.accountId
+        && (!('path' in d)
+              || (d.path is string
+                  && d.path.matches('^replays/[A-Za-z0-9_.-]{1,64}/[0-9]{4}/'
+                       + '[0-9]{2}/[0-9]{2}/' + replayId + '/' + seq
+                       + '[.]adz$')
+                  && d.path.split('/')[1] == d.accountId))
+        && (!('chunks' in d)
+              || (d.chunks is int && d.chunks >= 1 && d.chunks <= 3))
+        && d.bytes is int && d.bytes > 0 && d.bytes <= 2097152
+        && d.frames is int && d.frames >= 0 && d.frames <= 300
+        && d.startTs is timestamp
+        && d.endTs is timestamp
+        && d.endTs >= d.startTs
+        && d.codec in ['webp', 'jpeg', 'none']
+        && d.w is int && d.w >= 0 && d.w <= 4096
+        && d.h is int && d.h >= 0 && d.h <= 4096
+        && d.expireAt is timestamp
+        && d.expireAt < request.time + duration.value(31, 'd')
+        && d.receivedAt == request.time;
+    }
+
+    // One piece of a segment file, written in the same batch as the segment.
+    // 800 KiB at most, so it fits in a document.
+    function isValidChunk(replayId, seq, chunk) {
+      let d = request.resource.data;
+      let segment =
+        /databases/$(database)/documents/replays/$(replayId)/segments/$(seq);
+      return hasShape(['accountId', 'data', 'expireAt'], [])
+        && chunk.matches('^[0-2]$')
+        && existsAfter(segment)
+        && getAfter(segment).data.accountId == d.accountId
+        && int(chunk) < getAfter(segment).data.get('chunks', 0)
+        && d.data is bytes
+        && d.data.size() > 0 && d.data.size() <= 819200
+        && d.expireAt is timestamp
+        && d.expireAt < request.time + duration.value(31, 'd');
+    }
+
+    // The keys the SDK reads. ReplayConfig clamps their values.
+    function isValidConfig(accountId) {
+      let d = request.resource.data;
+      return hasShape(['accountId', 'updatedAt'], ['replay'])
+        && d.accountId == accountId
+        && hasValidAccount()
+        && d.get('replay', {}) is map
+        && d.get('replay', {}).keys().hasOnly(
+            ['record', 'kill', 'sampleRate', 'maskLevel', 'maxFps', 'width',
+             'quality', 'segmentSec', 'wifiOnly'])
+        && d.updatedAt == request.time;
+    }
+
+    // An account can check whether it is an admin, and nothing more.
+    match /admins/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+    }
+
+    match /projects/{accountId} {
+      allow get: if isAdminOf(accountId);
+      allow list: if isOwnerAdmin();
+    }
+
+    match /config/{accountId} {
+      allow get: if true;
+      allow list: if isOwnerAdmin();
+      allow create: if isAdminOf(accountId) && isValidConfig(accountId);
+      allow update: if isAdminOf(accountId) && isValidConfig(accountId)
+        && keepsOwner();
+    }
+
+    match /events/{eventId} {
+      allow read: if isAdminOf(resource.data.accountId);
+      allow create: if eventId.matches('^[0-9a-f]{32}$') && isValidEvent()
+        && hasSaneTimes();
+    }
+
+    match /profiles/{profileId} {
+      allow read: if isAdminOf(resource.data.accountId);
+      allow create: if isValidProfile(profileId);
+      allow update: if isValidProfile(profileId) && keepsOwner()
+        && keepsProfile();
+    }
+
+    match /identities/{key} {
+      allow read: if isAdminOf(resource.data.accountId);
+      allow create: if isValidIdentity(key);
+      allow update: if isValidIdentity(key) && keepsOwner()
+        && growsByOne('anonIds');
+    }
+
+    // An anonymous ID can be linked to one user only. Signing in again only
+    // refreshes the time.
+    match /anon/{anonId} {
+      allow read: if isAdminOf(resource.data.accountId);
+      allow create: if isValidAnonLink(anonId);
+      allow update: if isValidAnonLink(anonId)
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['linkedAt']);
+    }
+
+    match /replays/{replayId} {
+      allow read: if isAdminOf(resource.data.accountId);
+      allow create: if isValidReplay(replayId);
+      allow update: if isValidReplay(replayId) && keepsReplay();
+
+      // Sent again after a lost answer, so it may be replaced, by the same
+      // segment only.
+      match /segments/{seq} {
+        allow read: if isAdminOf(resource.data.accountId);
+        allow create: if isValidSegment(replayId, seq);
+        allow update: if isValidSegment(replayId, seq)
+          && request.resource.data.accountId == resource.data.accountId
+          && request.resource.data.get('path', '')
+               == resource.data.get('path', '')
+          && request.resource.data.get('chunks', 0)
+               == resource.data.get('chunks', 0);
+
+        match /chunks/{chunk} {
+          allow read: if isAdminOf(resource.data.accountId);
+          allow create: if isValidChunk(replayId, seq, chunk);
+          allow update: if isValidChunk(replayId, seq, chunk)
+            && request.resource.data.accountId == resource.data.accountId;
+        }
+      }
+    }
+  }
+}
