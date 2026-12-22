@@ -34,6 +34,9 @@ abstract interface class ReplayRepository {
   /// The user's latest events, newest first.
   Future<List<EventItem>> userEvents(UserRef user, {int limit = 100});
 
+  /// What the app keeps about [user]. Null when it keeps nothing.
+  Future<ProfileItem?> profile(UserRef user);
+
   /// The app's latest events, newest first, as they arrive. Only those named
   /// [name], when given.
   Stream<List<EventItem>> watchEvents(

@@ -50,6 +50,23 @@ void main() {
     expect(model.timelines, isEmpty);
   });
 
+  test('reads no file from a phone that names gestures', () async {
+    repository = FakeRepository(
+      summariesOn: true,
+      gestures: const [
+        GestureItem(t: 300, kind: 'tap'),
+        GestureItem(t: 800, kind: 'swipe_left'),
+      ],
+    );
+    settings.save(apiKey: 'sk-1', language: SummaryLanguage.english);
+    final summary = controller();
+    await summary.load();
+
+    expect(summary.stage, SummaryStage.ready);
+    expect(model.timelines.single, contains('Taps: 1.'));
+    expect(repository.filesRead, 0);
+  });
+
   test('sends nothing for an app whose owner has not agreed', () async {
     repository.summariesOn = false;
     settings.save(apiKey: 'sk-1', language: SummaryLanguage.arabic);

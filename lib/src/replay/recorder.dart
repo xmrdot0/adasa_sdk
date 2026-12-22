@@ -13,7 +13,9 @@ import '../core/log.dart';
 import '../core/storage.dart';
 import '../core/validation.dart';
 import 'capture.dart';
+import 'gestures.dart';
 import 'masking.dart';
+import 'native.dart';
 import 'options.dart';
 import 'replay_config.dart';
 import 'segment.dart';
@@ -34,6 +36,23 @@ const minReplayLength = Duration(seconds: 3);
 /// The settings are downloaded again when the app comes back after this.
 const configRefreshInterval = Duration(hours: 1);
 
+/// How often the UI thread is checked, and taps decided, while recording.
+const watchInterval = Duration(milliseconds: 100);
+
+/// The UI thread stopped longer than this: a UI freeze (the plan's 700 ms).
+const freezeThreshold = Duration(milliseconds: 700);
+
+/// Longer than this, the phone slept or a debugger paused the app.
+const maxFreeze = Duration(minutes: 1);
+
+/// Leaving the app this soon after a rage tap, a UI freeze or an error is a
+/// rage quit.
+const rageQuitWindow = Duration(seconds: 10);
+
+/// At most this many events of each problem in one recording. The recording
+/// is still tagged with it.
+const maxProblemEvents = 30;
+
 final _uptime = Stopwatch()..start();
 
 /// Milliseconds on a clock that only moves forwards: a change of the phone's
@@ -52,6 +71,17 @@ class _Replay {
   int seq = 0;
   SegmentBuilder? segment;
   String? lastHash;
+
+  /// Its problems so far, as tags: `rage_tap`, `dead_tap`, `ui_freeze`,
+  /// `rage_quit`.
+  final friction = <String>{};
+
+  /// Problem events sent, by tag.
+  final problems = <String, int>{};
+
+  /// The latest rage tap, UI freeze or error, and when it was known: a
+  /// freeze once it ended.
+  ({String name, int t})? lastProblem;
 
   /// Milliseconds since it began.
   int get ms => _now() - _start;
@@ -100,6 +130,11 @@ class ReplayRecorder with WidgetsBindingObserver {
   final DateTime Function() _clock;
   final int Function() _monotonic;
   late final _ticker = FrameTicker(_onTick);
+  late final _gestures = GestureTracker(
+    onGesture: (gesture) => _replay?.segment?.addGesture(gesture),
+    onRageTap: _onRageTap,
+    onDeadTap: _onDeadTap,
+  );
 
   bool _started = false;
   bool? _consent;
@@ -129,6 +164,12 @@ class ReplayRecorder with WidgetsBindingObserver {
   bool _overlay = false;
   Timer? _overlayTimer;
   MaskScan? _shown;
+
+  Timer? _watch;
+  int? _lastWatch;
+  int _screenChanges = 0;
+  int _lifecycleChanges = 0;
+  PhoneContext? _phone;
 
   // ---- What the app asks
 
@@ -173,6 +214,7 @@ class ReplayRecorder with WidgetsBindingObserver {
     _foreground = _isForeground(WidgetsBinding.instance.lifecycleState);
     _orientation = _currentOrientation();
     unawaited(_refreshConfig());
+    unawaited(_refreshPhone());
     final queue = this.queue;
     if (queue is DiskSegmentQueue) {
       // Segments left from earlier launches go first.
@@ -187,6 +229,8 @@ class ReplayRecorder with WidgetsBindingObserver {
   void dispose() {
     _started = false;
     _ticker.stop();
+    _watch?.cancel();
+    _watch = null;
     _overlayTimer?.cancel();
     uploader?.cancel();
     adasaSurface.removeListener(_onSurface);
@@ -266,10 +310,16 @@ class ReplayRecorder with WidgetsBindingObserver {
 
   void setScreen(String name) {
     _screen = name;
+    _screenChanges++;
     _replay?.segment?.addScreen(name);
   }
 
-  void noteError() => _replay?.segment?.markError();
+  void noteError() {
+    final replay = _replay;
+    if (replay == null) return;
+    replay.segment?.markError();
+    replay.lastProblem = (name: errorEventName, t: replay.ms);
+  }
 
   void setOffline(bool offline) => uploader?.setOffline(offline);
 
@@ -318,8 +368,17 @@ class ReplayRecorder with WidgetsBindingObserver {
     if (replay != null && _capturing) {
       replay.segment ??= _newSegment(replay);
       _ticker.start(Duration(milliseconds: 1000 ~/ _settings.maxFps));
+      if (_watch == null) {
+        _lastWatch = null;
+        _watch = Timer.periodic(watchInterval, _onWatch);
+      }
     } else {
       _ticker.stop();
+      if (_watch != null) {
+        _stopWatch();
+        // Paused: what the taps were is decided now.
+        if (replay != null) _gestures.flush(replay.ms, _activity());
+      }
     }
     adasaIndicator.value = _capturing && options.showRecordingIndicator;
     _updateOverlay();
@@ -332,6 +391,7 @@ class ReplayRecorder with WidgetsBindingObserver {
       _monotonic,
     );
     _replay = replay;
+    _gestures.reset();
     client.recordSdkEvent(replayStartedEventName, {'replay_id': replay.id});
     adasaDebug('Recording ${replay.id}.');
   }
@@ -343,6 +403,7 @@ class ReplayRecorder with WidgetsBindingObserver {
     if (keep) {
       _closeSegment(replay);
     } else {
+      _gestures.reset();
       replay.segment = null;
     }
     // Sent before the replay is forgotten, so it lands on its timeline.
@@ -352,6 +413,7 @@ class ReplayRecorder with WidgetsBindingObserver {
     });
     _replay = null;
     _ticker.stop();
+    _stopWatch();
     adasaDebug('Recording ${replay.id} stopped: $reason.');
   }
 
@@ -377,6 +439,8 @@ class ReplayRecorder with WidgetsBindingObserver {
   }
 
   void _closeSegment(_Replay replay) {
+    // What is still open belongs to this segment.
+    if (identical(replay, _replay)) _gestures.flush(replay.ms, _activity());
     final segment = replay.segment;
     replay.segment = null;
     replay.lastHash = null;
@@ -388,14 +452,14 @@ class ReplayRecorder with WidgetsBindingObserver {
       endMs: replay.ms,
       owner: (
         sessionId: client.sessionId ?? '',
+        sessionNumber: client.visitNumber > 0 ? client.visitNumber : null,
         anonId: client.anonId,
         deviceId: client.deviceId,
         identity: client.identity,
-        platform: client.device.os,
-        osVersion: client.device.osVersion,
-        model: client.device.model,
-        appVersion: client.device.appVersion,
+        device: client.device,
+        phone: _phone,
       ),
+      friction: replay.friction,
     );
     replay.seq++;
     final queue = this.queue;
@@ -505,6 +569,23 @@ class ReplayRecorder with WidgetsBindingObserver {
         _lastMove.remove(pointer);
       }
       if (hidden) return;
+      switch (event) {
+        case PointerDownEvent():
+          _gestures.down(
+            pointer,
+            t,
+            local.dx,
+            local.dy,
+            activity: _activity(),
+            screen: _screen,
+          );
+        case PointerMoveEvent():
+          _gestures.move(pointer, local.dx, local.dy);
+        case PointerUpEvent():
+          _gestures.up(pointer, t, local.dx, local.dy);
+        default:
+          _gestures.cancel(pointer);
+      }
       if (event is PointerMoveEvent) {
         final last = _lastMove[pointer];
         if (last != null && t - last < 100) return;
@@ -549,6 +630,7 @@ class ReplayRecorder with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _lifecycleChanges++;
     final foreground = _isForeground(state);
     if (foreground == _foreground) return;
     _foreground = foreground;
@@ -562,7 +644,12 @@ class ReplayRecorder with WidgetsBindingObserver {
   void _wentAway() {
     _backgroundSince = _clock();
     final replay = _replay;
-    if (replay != null) _closeSegment(replay);
+    if (replay != null) {
+      // Decided first, so a rage tap just before leaving counts.
+      _gestures.flush(replay.ms, _activity());
+      _noteRageQuit(replay);
+      _closeSegment(replay);
+    }
     _update();
     uploader?.kick();
   }
@@ -573,6 +660,7 @@ class ReplayRecorder with WidgetsBindingObserver {
     final away = since == null ? Duration.zero : _clock().difference(since);
     if (_replay != null && away > backgroundLimit) _endReplay('background');
     client.touch(); // May start a new visit, which samples again.
+    unawaited(_refreshPhone());
     final fetched = _configFetchedAt;
     if (fetched == null ||
         _clock().difference(fetched) > configRefreshInterval) {
@@ -605,6 +693,99 @@ class ReplayRecorder with WidgetsBindingObserver {
   void _onSurface() {
     _surface = adasaSurface.value;
     _update();
+  }
+
+  Future<void> _refreshPhone() async {
+    final phone = await capture.native.context();
+    if (phone != null && _started) _phone = phone;
+  }
+
+  // ---- Problems
+
+  /// What the screen did so far: a tap with no change in it is dead.
+  int _activity() =>
+      FrameTicker.appFrames + _screenChanges + _lifecycleChanges;
+
+  void _stopWatch() {
+    _watch?.cancel();
+    _watch = null;
+  }
+
+  /// A late check means the UI thread was stopped: a UI freeze. Also where
+  /// taps are decided, once their second has passed.
+  void _onWatch(Timer _) {
+    final now = _monotonic();
+    final last = _lastWatch;
+    _lastWatch = now;
+    final replay = _replay;
+    if (replay == null || !_capturing) return;
+    if (last != null) {
+      final late = now - last - watchInterval.inMilliseconds;
+      if (late >= freezeThreshold.inMilliseconds &&
+          late <= maxFreeze.inMilliseconds) {
+        replay.lastProblem = (name: uiFreezeEventName, t: replay.ms);
+        _noteProblem(replay, 'ui_freeze', uiFreezeEventName, replay.ms - late, {
+          'ms': late,
+          'screen': ?_screen,
+        });
+      }
+    }
+    _gestures.advance(replay.ms, _activity());
+  }
+
+  void _onRageTap(RageTap rage) {
+    final replay = _replay;
+    if (replay == null) return;
+    replay.lastProblem = (name: rageTapEventName, t: replay.ms);
+    _noteProblem(replay, 'rage_tap', rageTapEventName, rage.t, {
+      'count': rage.count,
+      'x': rage.x.round(),
+      'y': rage.y.round(),
+      'screen': ?rage.screen,
+    });
+  }
+
+  /// Too common to say much alone, so it leads to no rage quit.
+  void _onDeadTap(DeadTap dead) {
+    final replay = _replay;
+    if (replay == null) return;
+    _noteProblem(replay, 'dead_tap', deadTapEventName, dead.t, {
+      'x': dead.x.round(),
+      'y': dead.y.round(),
+      'screen': ?dead.screen,
+    });
+  }
+
+  void _noteRageQuit(_Replay replay) {
+    final problem = replay.lastProblem;
+    if (problem == null) return;
+    replay.lastProblem = null;
+    final since = replay.ms - problem.t;
+    if (since > rageQuitWindow.inMilliseconds) return;
+    _noteProblem(replay, 'rage_quit', rageQuitEventName, replay.ms, {
+      'after': problem.name,
+      'ms': since,
+      'screen': ?_screen,
+    });
+  }
+
+  /// Tags the recording with [tag], and sends [name] at [t] unless there
+  /// were [maxProblemEvents] already.
+  void _noteProblem(
+    _Replay replay,
+    String tag,
+    String name,
+    int t,
+    Map<String, Object> properties,
+  ) {
+    replay.friction.add(tag);
+    final count = replay.problems[tag] = (replay.problems[tag] ?? 0) + 1;
+    if (count > maxProblemEvents) return;
+    client.recordSdkEvent(
+      name,
+      properties,
+      ago: Duration(milliseconds: max(0, replay.ms - t)),
+    );
   }
 
   // ---- Settings

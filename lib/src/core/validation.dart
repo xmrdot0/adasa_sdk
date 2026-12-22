@@ -23,6 +23,12 @@ const consentWithdrawnEventName = 'Consent Withdrawn';
 const rotationEventName = 'Rotation';
 const backgroundEventName = 'Background';
 
+/// Problems the SDK finds while it records. The plan's names and rules.
+const rageTapEventName = 'Rage Tap';
+const deadTapEventName = 'Dead Tap';
+const uiFreezeEventName = 'UI Freeze';
+const rageQuitEventName = 'Rage Quit';
+
 /// Account IDs are part of each user's stored ID, so they are limited to
 /// characters that need no encoding there.
 bool isValidAccountId(String id) =>

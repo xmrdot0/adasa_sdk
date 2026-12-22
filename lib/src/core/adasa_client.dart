@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import '../backend/adasa_backend.dart';
 import 'device_info.dart';
 import 'ids.dart';
@@ -57,6 +59,9 @@ class AdasaClient {
   String get deviceId => _deviceId;
   String? get identity => _identity;
   String? get sessionId => _sessionId;
+
+  /// 1 for the first visit on this install, 2 for the next...
+  int get visitNumber => _state.visits;
   bool get isOptedOut => _optOut != null;
 
   /// Identifies the user. [profile] must contain `Identity`.
@@ -132,12 +137,18 @@ class AdasaClient {
     return true;
   }
 
-  /// An event the SDK makes itself, such as a recording starting.
-  void recordSdkEvent(String name, Map<String, Object?> properties) {
+  /// An event the SDK makes itself, such as a recording starting. One known
+  /// only later, such as a rage tap, happened [ago].
+  void recordSdkEvent(
+    String name,
+    Map<String, Object?> properties, {
+    Duration ago = Duration.zero,
+  }) {
     _send(
       AdasaRecordType.event,
       name: name,
       props: cleanProperties(properties, maxCount: maxEventProperties),
+      ago: ago,
     );
   }
 
@@ -191,6 +202,7 @@ class AdasaClient {
     Map<String, Object> props = const {},
     List<Map<String, Object>>? items,
     bool system = false,
+    Duration ago = Duration.zero,
   }) {
     if (_optOut == 'all' || (_optOut == 'system' && !system)) {
       adasaDebug('Not recorded: opted out.');
@@ -207,13 +219,16 @@ class AdasaClient {
     try {
       position = replayPosition?.call();
     } catch (_) {}
+    final replayMs = position == null
+        ? null
+        : max(0, position.ms - ago.inMilliseconds);
     adasaDebug('Recording ${name ?? type.name}.');
     _backend.send(
       AdasaRecord(
         id: randomHex(),
         type: type,
         name: name,
-        ts: now.toUtc(),
+        ts: now.subtract(ago).toUtc(),
         anonId: _anonId,
         deviceId: _deviceId,
         device: device,
@@ -222,7 +237,7 @@ class AdasaClient {
         items: items,
         session: _sessionId,
         replayId: position?.replayId,
-        replayMs: position?.ms,
+        replayMs: replayMs,
       ),
     );
   }

@@ -39,9 +39,23 @@ class FakeAuth implements AdminAuth {
 
 /// One app, `acc-1`, with the recording in [sdkSegment].
 class FakeRepository implements ReplayRepository {
-  FakeRepository({this.admin = true, this.summariesOn = false});
+  FakeRepository({
+    this.admin = true,
+    this.summariesOn = false,
+    this.gestures,
+    this.moreEvents = const [],
+  });
 
   final bool admin;
+
+  /// What the phone named in the segment. Null, as from an SDK that did not.
+  final List<GestureItem>? gestures;
+
+  /// Sent with [events] during the recording.
+  final List<EventItem> moreEvents;
+
+  /// How many segment files were downloaded.
+  var filesRead = 0;
   final filters = <ReplayFilter>[];
   final askedUsers = <String>[];
 
@@ -60,14 +74,28 @@ class FakeRepository implements ReplayRepository {
     accountId: 'acc-1',
     anonId: _anonId,
     identity: 'user-1',
+    sessionNumber: 3,
     startedAt: fixtureStart,
     durationMs: 3000,
     platform: 'android',
     osVersion: '15',
     model: 'Pixel 9',
+    brand: 'Google',
+    language: 'ar-EG',
     appVersion: '1.0.0',
+    appBuild: '7',
+    buildMode: 'release',
+    store: 'com.android.vending',
+    network: 'wifi',
+    timeZone: 'Africa/Cairo',
+    sdkVersion: '0.2.0',
     screens: const ['/home'],
     hasError: true,
+    friction: const ['ui_freeze'],
+  );
+
+  static const profileItem = ProfileItem(
+    properties: {'Plan': 'Gold', 'Total Orders': 0, 'Is Logged In': true},
   );
 
   static const _anonId = 'a-0123456789abcdef0123456789abcdef';
@@ -132,6 +160,7 @@ class FakeRepository implements ReplayRepository {
     if (accountId != item.accountId) return const [];
     final matches = switch (filter) {
       AllReplays() || ReplaysWithErrors() => true,
+      ReplaysWithFriction(:final tag) => item.friction.contains(tag),
       ReplaysOfUser(:final identity) => identity == item.identity,
       ReplaysOfAnon(:final anonId) => anonId == item.anonId,
       ReplaysWithScreen(:final screen) => item.screens.contains(screen),
@@ -150,21 +179,31 @@ class FakeRepository implements ReplayRepository {
       chunks: 1,
       startTs: fixtureStart,
       endTs: fixtureStart.add(const Duration(seconds: 3)),
+      gestures: gestures,
     ),
   ];
 
   @override
-  Future<Uint8List> segmentFile(ReplayItem replay, SegmentItem segment) async =>
-      sdkSegment;
+  Future<Uint8List> segmentFile(ReplayItem replay, SegmentItem segment) async {
+    filesRead++;
+    return sdkSegment;
+  }
 
   @override
-  Future<List<EventItem>> replayEvents(ReplayItem replay) async => events;
+  Future<List<EventItem>> replayEvents(ReplayItem replay) async => [
+    ...events,
+    ...moreEvents,
+  ];
 
   @override
   Future<List<EventItem>> userEvents(UserRef user, {int limit = 100}) async {
     askedUsers.add(user.profileId);
     return events.reversed.toList();
   }
+
+  @override
+  Future<ProfileItem?> profile(UserRef user) async =>
+      user.profileId == item.user.profileId ? profileItem : null;
 
   @override
   Stream<List<EventItem>> watchEvents(

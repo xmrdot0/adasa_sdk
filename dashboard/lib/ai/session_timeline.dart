@@ -13,22 +13,32 @@ const _maxDetail = 200;
 
 /// [events] and [touches] of [replay], in any order. [missingParts] is how
 /// many segments could not be read, so their taps are not counted.
+///
+/// From a phone that names [gestures], the taps are its taps, and the rage
+/// taps are among the events: [touches] are not needed.
 String sessionTimeline(
   ReplayItem replay,
   List<EventItem> events,
   List<ReplayTouch> touches, {
   int missingParts = 0,
+  List<GestureItem>? gestures,
 }) {
   final ordered = [...touches]..sort((a, b) => a.t.compareTo(b.t));
-  final taps = [
-    for (final touch in ordered)
-      if (touch.phase == 'down') touch.t,
-  ];
+  final taps = gestures == null
+      ? [
+          for (final touch in ordered)
+            if (touch.phase == 'down') touch.t,
+        ]
+      : [
+          for (final gesture in gestures)
+            if (_tapKinds.contains(gesture.kind)) gesture.t,
+        ];
   // Rage taps among the events, an event first when both happen at once.
   final marks =
       [
         for (final mark in eventMarks(replay, events)) (mark, 0),
-        for (final rage in findRageTaps(ordered)) (rage.mark, 1),
+        if (gestures == null)
+          for (final rage in findRageTaps(ordered)) (rage.mark, 1),
       ]..sort((a, b) {
         final byTime = a.$1.ms.compareTo(b.$1.ms);
         return byTime != 0 ? byTime : a.$2.compareTo(b.$2);
@@ -72,6 +82,9 @@ String sessionTimeline(
       '${formatClock(mark.ms)} ${hidePersonal(line(mark))}',
   ].join('\n');
 }
+
+/// The gestures of one finger on one place.
+const _tapKinds = {'tap', 'double_tap', 'long_press'};
 
 final _email = RegExp(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}');
 

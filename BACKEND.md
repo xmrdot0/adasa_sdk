@@ -73,6 +73,25 @@ Sent beside each file: `replayId` (`r-` and 32 hex), `seq` (0, 1, 2...),
 `platform`, `osVersion`, `model`, `appVersion`, `screens` [names], `errors`
 (count).
 
+About the phone, each one optional (null when unknown): `sessionNumber` (this
+install's nth visit), `brand`, `language`, `appBuild`, `buildMode` (`debug`,
+`profile` or `release`), `store` (an Android installer's package name, or
+`testflight` or `app_store`), `network` (`wifi`, `cellular`, `ethernet`,
+`vpn`, `other`, `none`), `carrier`, `country` (ISO 3166 code of the mobile
+network), `timeZone` (IANA). Only Android tells apps `carrier` and `country`.
+
+`gestures`: what the fingers did in this segment, [{`t` (ms into the
+recording), `k` (`tap`, `double_tap`, `long_press`, `swipe_left`,
+`swipe_right`, `swipe_up`, `swipe_down`, `trail`, `pinch`), `x`, `y` (where
+it began, logical pixels), `ms` (how long)}], 300 at most. Not in the `.adz`
+file: kept beside it, the timeline is read without the files.
+
+`friction`: the problems of the whole recording so far (`rage_tap`,
+`dead_tap`, `ui_freeze`, `rage_quit`), every segment with all of them, so
+adding them to the recording's tags is idempotent. Errors are `errors`, as
+before. The problems themselves arrive as events (`Rage Tap`, `Dead Tap`,
+`UI Freeze`, `Rage Quit`), dated when they happened.
+
 ### The `.adz` file, version 1
 
 | Bytes | Holds |
@@ -102,11 +121,14 @@ The header:
 
 What the next server must give the dashboard, to an admin of the app only:
 
-* An app's recordings, newest first, 50 at a time: all, with errors, of one
-  identity, of one anonymous ID, or that showed one screen.
+* An app's recordings, newest first, 50 at a time: all, with errors, with
+  one friction tag, of one identity, of one anonymous ID, or that showed one
+  screen. Up to 100 of one user, for their journey.
+* A user's profile (`profileId`): the properties the app set.
 * One recording by ID, or nothing when it is missing or not theirs.
-* A recording's segments in order, and each one's `.adz` file. Phase 1, as
-  planned: short-lived read URLs, and a log of who watched what.
+* A recording's segments in order, with their gestures, and each one's
+  `.adz` file. Phase 1, as planned: short-lived read URLs, and a log of who
+  watched what.
 * The events of a recording (`replayId`, oldest first), and a user's latest
   events (`profileId`, newest first).
 * An app's latest events as they arrive, newest first, all or of one name.

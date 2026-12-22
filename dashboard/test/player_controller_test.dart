@@ -8,6 +8,7 @@ import 'dart:ui' as ui;
 
 import 'package:adasa_dashboard/data/models.dart';
 import 'package:adasa_dashboard/data/replay_repository.dart';
+import 'package:adasa_dashboard/replay/adz.dart';
 import 'package:adasa_dashboard/replay/player_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -17,10 +18,18 @@ import 'fixtures/sdk_segment.dart';
 
 /// A recording of [files.length] segments of 30 seconds each.
 class SegmentsRepository implements ReplayRepository {
-  SegmentsRepository(this.files, {this.events = const []});
+  SegmentsRepository(
+    this.files, {
+    this.events = const [],
+    this.gestures = const {},
+  });
 
   final List<FutureOr<Uint8List> Function()> files;
   final List<EventItem> events;
+
+  /// What the phone named in each segment, by its number. Those without
+  /// came from an SDK that did not.
+  final Map<int, List<GestureItem>> gestures;
   final asked = <int>[];
   Object? indexError;
 
@@ -42,6 +51,7 @@ class SegmentsRepository implements ReplayRepository {
           chunks: 1,
           startTs: fixtureStart.add(Duration(seconds: 30 * i)),
           endTs: fixtureStart.add(Duration(seconds: 30 * (i + 1))),
+          gestures: gestures[i],
         ),
     ];
   }
@@ -70,6 +80,8 @@ class SegmentsRepository implements ReplayRepository {
   @override
   Future<List<EventItem>> userEvents(UserRef user, {int limit = 100}) =>
       throw UnimplementedError();
+  @override
+  Future<ProfileItem?> profile(UserRef user) => throw UnimplementedError();
   @override
   Stream<List<EventItem>> watchEvents(
     String accountId, {
@@ -249,6 +261,64 @@ void main() {
     expect(
       [for (final shown in controller.touches) (shown.touch.t, shown.rage)],
       [(1200, true), (1250, true)],
+    );
+  });
+
+  testWidgets('a phone that names gestures finds rage taps, not the player', (
+    tester,
+  ) async {
+    // Where the recording's rage tap began.
+    final first = (await decodeSegment(
+      sdkSegment,
+    )).touches.firstWhere((touch) => touch.t == 1200);
+    final repository = SegmentsRepository(
+      [() => sdkSegment],
+      gestures: const {
+        0: [
+          GestureItem(t: 400, kind: 'tap', x: 10, y: 10, ms: 60),
+          GestureItem(t: 2600, kind: 'long_press', x: 50, y: 60, ms: 800),
+        ],
+      },
+      events: [
+        EventItem(
+          id: '1',
+          type: 'event',
+          name: 'Rage Tap',
+          replayMs: 1200,
+          props: {'count': 4, 'x': first.x, 'y': first.y},
+        ),
+        const EventItem(
+          id: '2',
+          type: 'event',
+          name: 'Screen Viewed',
+          replayMs: 2000,
+          props: {'Screen Name': '/cart'},
+        ),
+      ],
+    );
+    final controller = player(repository, startMs: 1300)..load();
+    await tester.pump();
+
+    expect(
+      [for (final mark in controller.marks) (mark.ms, mark.label, mark.detail)],
+      [
+        (400, 'Single tap', null),
+        (1200, 'Rage tap', '4 taps'),
+        (2000, '/cart', null),
+        (2600, 'Long press', '0.8 s'),
+      ],
+    );
+    // Its touches are red, from the phone's word alone.
+    expect(
+      [for (final shown in controller.touches) (shown.touch.t, shown.rage)],
+      [(1200, true), (1250, true)],
+    );
+    expect(
+      [
+        for (final step in controller.journey)
+          (step.screen, step.ms, step.endMs, step.marks.length),
+      ],
+      [(null, 0, 2000, 2), ('/cart', 2000, 30000, 1)],
     );
   });
 

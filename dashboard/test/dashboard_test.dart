@@ -23,12 +23,20 @@ void main() {
     bool admin = true,
     bool summariesOn = false,
     AiSetup? ai,
+    List<GestureItem>? gestures,
+    List<EventItem> moreEvents = const [],
+    Size size = const Size(1400, 900),
   }) async {
     tester.view
-      ..physicalSize = const Size(1400, 900)
+      ..physicalSize = size
       ..devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    repository = FakeRepository(admin: admin, summariesOn: summariesOn);
+    repository = FakeRepository(
+      admin: admin,
+      summariesOn: summariesOn,
+      gestures: gestures,
+      moreEvents: moreEvents,
+    );
     await tester.pumpWidget(
       DashboardApp(auth: FakeAuth(uid), repository: repository, ai: ai),
     );
@@ -85,15 +93,36 @@ void main() {
     await start(tester);
     // The menu shows it in its field and in its list.
     expect(find.text('Shop app'), findsWidgets);
-    expect(
-      find.textContaining('0:03 · Pixel 9 · android 15 · app 1.0.0 · 1 screen'),
-      findsOneWidget,
-    );
+    // A table, with room for one.
+    for (final cell in [
+      'Friction tags',
+      'user-1',
+      '#3',
+      '3s',
+      'Egypt',
+      'Android 15',
+      '1.0.0 (7)',
+      'Error',
+      'UI freeze',
+    ]) {
+      expect(find.text(cell), findsOneWidget, reason: cell);
+    }
+    expect(find.byTooltip('From the time zone'), findsOneWidget);
     expect(repository.filters.single, isA<AllReplays>());
 
-    await tester.tap(find.text('With errors'));
+    // By problem: errors first.
+    await tester.tap(find.text('Problems'));
     await tester.pumpAndSettle();
     expect(repository.filters.last, isA<ReplaysWithErrors>());
+    await tester.tap(find.byType(DropdownButton<Problem>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Dead tap').last);
+    await tester.pumpAndSettle();
+    expect(
+      repository.filters.last,
+      isA<ReplaysWithFriction>().having((f) => f.tag, 'tag', 'dead_tap'),
+    );
+    expect(find.text('No recordings match.'), findsOneWidget);
 
     await tester.tap(find.text('User'));
     await tester.pumpAndSettle();
@@ -128,6 +157,20 @@ void main() {
     expect(find.text('user-1'), findsOneWidget);
   });
 
+  testWidgets('a narrow window lists recordings, with their problems', (
+    tester,
+  ) async {
+    await start(tester, size: const Size(800, 900));
+    expect(
+      find.textContaining(
+        '0:03 · Pixel 9 · android 15 · app 1.0.0 (7) · 1 screen',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Friction tags'), findsNothing);
+    expect(find.text('UI freeze'), findsOneWidget);
+  });
+
   testWidgets('the player lists what happened, and goes to each moment', (
     tester,
   ) async {
@@ -139,8 +182,8 @@ void main() {
     for (final line in ['/home', 'Rage tap', 'Error: StateError']) {
       expect(find.text(line), findsOneWidget);
     }
-    expect(find.text('0:02 · Bad state: no cart'), findsOneWidget);
-    expect(find.text('0:02 · Item: Tea'), findsOneWidget);
+    expect(find.text('0:02.0 · Bad state: no cart'), findsOneWidget);
+    expect(find.text('0:02.5 · Item: Tea'), findsOneWidget);
 
     await tester.tap(find.text('Error: StateError'));
     await tester.pump();
@@ -161,7 +204,7 @@ void main() {
     // Back to the list.
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.text('With errors'), findsOneWidget);
+    expect(find.text('Problems'), findsOneWidget);
   });
 
   testWidgets('a link from a phone opens its moment once signed in', (
@@ -175,7 +218,121 @@ void main() {
     expect(clock(tester), '0:01 / 0:03');
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.text('With errors'), findsOneWidget);
+    expect(find.text('Problems'), findsOneWidget);
+  });
+
+  testWidgets('the gestures a phone named are on the timeline', (tester) async {
+    await start(
+      tester,
+      gestures: const [
+        GestureItem(t: 400, kind: 'tap', x: 10, y: 10, ms: 60),
+        GestureItem(t: 2600, kind: 'swipe_left', x: 300, y: 400, ms: 200),
+      ],
+      moreEvents: const [
+        EventItem(
+          id: 'f1',
+          type: 'event',
+          name: 'UI Freeze',
+          replayMs: 2100,
+          props: {'ms': 1500, 'screen': '/home'},
+        ),
+      ],
+    );
+    await openRecording(tester);
+
+    expect(find.text('Single tap'), findsOneWidget);
+    expect(find.text('0:00.4'), findsOneWidget);
+    expect(find.text('Swipe left'), findsOneWidget);
+    expect(find.text('0:02.1 · Stopped answering for 1.5 s'), findsOneWidget);
+    // Such a phone finds rage taps itself: none was sent here.
+    expect(find.text('Rage tap'), findsNothing);
+
+    await tester.tap(find.text('Swipe left'));
+    await tester.pump();
+    expect(clock(tester), '0:02 / 0:03');
+  });
+
+  testWidgets('the journey goes screen by screen, and to each moment', (
+    tester,
+  ) async {
+    await start(tester);
+    await openRecording(tester);
+    await tester.tap(find.text('Journey'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining(' of 30 days'), findsOneWidget);
+    expect(find.textContaining('Session #3'), findsOneWidget);
+    expect(find.text('3s · playing'), findsOneWidget);
+    // Its one screen, how long it was on, and what happened on it.
+    expect(find.text('/home'), findsOneWidget);
+    expect(find.text('2s'), findsOneWidget);
+    for (final line in ['Rage tap', 'Error: StateError', 'Added To Cart']) {
+      expect(find.text(line), findsOneWidget, reason: line);
+    }
+    expect(
+      repository.filters.last,
+      isA<ReplaysOfUser>().having((f) => f.identity, 'identity', 'user-1'),
+    );
+
+    await tester.tap(find.text('Added To Cart'));
+    await tester.pump();
+    expect(clock(tester), '0:02 / 0:03');
+
+    // By month: the same session.
+    await tester.tap(find.text('Month'));
+    await tester.pumpAndSettle();
+    expect(find.text('/home'), findsOneWidget);
+  });
+
+  testWidgets('the properties of a session, and a search through them', (
+    tester,
+  ) async {
+    await start(tester);
+    await openRecording(tester);
+    await tester.tap(find.text('Properties'));
+    await tester.pumpAndSettle();
+
+    final list = find
+        .descendant(
+          of: find.byType(TabBarView),
+          matching: find.byType(Scrollable),
+        )
+        .last;
+    for (final value in [
+      'user-1',
+      'Gold',
+      '#3 on this install',
+      '1.0.0 (7)',
+      'release',
+      'Google Play',
+      'Flutter 0.2.0',
+      'Google Pixel 9',
+      'Android 15',
+      'ar-EG',
+      'Africa/Cairo',
+      'Wi-Fi',
+      'Egypt (from the time zone)',
+    ]) {
+      await tester.scrollUntilVisible(find.text(value), 100, scrollable: list);
+      expect(find.text(value), findsOneWidget, reason: value);
+    }
+    expect(find.text('Network & location'), findsOneWidget);
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Search properties'),
+      'gold',
+    );
+    await tester.pump();
+    expect(find.text('Plan'), findsOneWidget);
+    expect(find.text('Custom user properties'), findsOneWidget);
+    expect(find.text('Network & location'), findsNothing);
+
+    // Kept while another tab shows.
+    await tester.tap(find.text('Timeline'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Properties'));
+    await tester.pumpAndSettle();
+    expect(find.text('Network & location'), findsNothing);
   });
 
   testWidgets('a link to a recording nobody can see says so', (tester) async {

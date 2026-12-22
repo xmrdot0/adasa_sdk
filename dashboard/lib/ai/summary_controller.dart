@@ -88,9 +88,21 @@ class SummaryController extends ChangeNotifier {
     final SummaryItem summary;
     try {
       final events = await repository.replayEvents(replay);
-      final (touches, missing) = await _touches();
+      final segments = await repository.segments(replay);
+      final named = segments.every((segment) => segment.gestures != null);
+      final (touches, missing) = named
+          ? (const <ReplayTouch>[], 0)
+          : await _touches(segments);
       final text = await summarizer.summarize(
-        sessionTimeline(replay, events, touches, missingParts: missing),
+        sessionTimeline(
+          replay,
+          events,
+          touches,
+          missingParts: missing,
+          gestures: named
+              ? [for (final segment in segments) ...?segment.gestures]
+              : null,
+        ),
         language: language,
       );
       summary = SummaryItem(
@@ -113,10 +125,9 @@ class SummaryController extends ChangeNotifier {
     }
   }
 
-  /// Every tap the recording holds, and how many segments could not be read.
-  /// Only the touches are used: frames never leave the dashboard.
-  Future<(List<ReplayTouch>, int)> _touches() async {
-    final segments = await repository.segments(replay);
+  /// Every tap [segments] hold, and how many could not be read. Only the
+  /// touches are used: frames never leave the dashboard.
+  Future<(List<ReplayTouch>, int)> _touches(List<SegmentItem> segments) async {
     final touches = <ReplayTouch>[];
     var missing = 0;
     for (final segment in segments) {

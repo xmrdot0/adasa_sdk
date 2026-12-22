@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../data/models.dart';
 import '../replay/player_controller.dart';
 import '../replay/timeline.dart';
 import 'common.dart';
 
 /// The colours of the plan's player: white for screens, orange for events,
-/// red for problems.
+/// red for problems, and blue, as the touches, for gestures.
 const _screenColor = Colors.white;
 const _eventColor = Color(0xFFFF5A36);
 const _problemColor = Color(0xFFE8251A);
@@ -18,6 +19,29 @@ Color markColor(MarkKind kind) => switch (kind) {
   MarkKind.event => _eventColor,
   MarkKind.problem => _problemColor,
   MarkKind.info => _infoColor,
+  MarkKind.gesture => _touchColor,
+};
+
+/// The icon of a line on the timeline.
+IconData markIcon(Mark mark) => switch (mark.kind) {
+  MarkKind.problem => problemIcon(mark.problem ?? Problem.error),
+  MarkKind.gesture => gestureIcon(mark.gesture),
+  MarkKind.screen => Icons.smartphone,
+  MarkKind.event => Icons.bolt,
+  MarkKind.info => Icons.info_outline,
+};
+
+IconData gestureIcon(String? kind) => switch (kind) {
+  'tap' => Icons.radio_button_checked,
+  'double_tap' => Icons.ads_click,
+  'long_press' => Icons.touch_app_outlined,
+  'swipe_left' => Icons.west,
+  'swipe_right' => Icons.east,
+  'swipe_up' => Icons.north,
+  'swipe_down' => Icons.south,
+  'trail' => Icons.gesture,
+  'pinch' => Icons.pinch_outlined,
+  _ => Icons.pan_tool_alt_outlined,
 };
 
 /// The phone's screen at this moment, with its touches.
@@ -197,9 +221,11 @@ class _BarPainter extends CustomPainter {
       ),
       Paint()..color = const Color(0xFF55595F),
     );
-    // Problems last, so nothing hides them.
-    final ordered = [...marks]
-      ..sort((a, b) => a.kind.index.compareTo(b.kind.index));
+    // Problems last, so nothing hides them. Gestures are too many to show.
+    final ordered = [
+      for (final mark in marks)
+        if (mark.kind != MarkKind.gesture) mark,
+    ]..sort((a, b) => a.kind.index.compareTo(b.kind.index));
     for (final mark in ordered) {
       canvas.drawRect(
         Rect.fromLTWH(x(mark.ms) - 1, track.top, 2.5, track.height),

@@ -94,7 +94,7 @@ class _UserScreenState extends State<UserScreen> {
     final replayId = event.replayId;
     return ListTile(
       dense: true,
-      leading: Icon(event.type == 'login' ? Icons.login : Icons.bolt),
+      leading: eventIcon(context, event),
       title: Text(event.title),
       subtitle: Text(
         [formatTime(event.ts), ?propsSummary(event.props)].join(' · '),

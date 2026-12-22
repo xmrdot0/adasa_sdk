@@ -4,6 +4,7 @@ import 'package:adasa_sdk/src/backend/firebase/firebase_replay_store.dart';
 import 'package:adasa_sdk/src/backend/firebase/firestore_replay_store.dart';
 import 'package:adasa_sdk/src/backend/firebase/firestore_backend.dart';
 import 'package:adasa_sdk/src/core/record.dart';
+import 'package:adasa_sdk/src/core/segment_info.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -100,6 +101,60 @@ void main() {
       expect(replay.containsKey('hasError'), isFalse);
       expect(writes.last.data['path'], 'p');
       expect(writes.last.data['expireAt'], replay['expireAt']);
+    });
+
+    test('the recording keeps the phone, its tags and the gestures', () {
+      final writes = FirestoreReplayStore.writesFor(
+        AdasaSegmentInfo(
+          replayId: 'r-1',
+          seq: 0,
+          sessionId: 's-1',
+          sessionNumber: 4,
+          anonId: 'a-1',
+          deviceId: 'd-1',
+          replayStartTs: 1767225600000,
+          startTs: 1767225600000,
+          endTs: 1767225630000,
+          frames: 3,
+          bytes: 10,
+          codec: 'jpeg',
+          width: 360,
+          height: 780,
+          platform: 'iOS',
+          appBuild: '12',
+          buildMode: 'release',
+          store: 'testflight',
+          network: 'cellular',
+          timeZone: 'Africa/Cairo',
+          gestures: const [
+            {'t': 10, 'k': 'tap', 'x': 1, 'y': 2, 'ms': 80},
+          ],
+          friction: const ['ui_freeze'],
+        ),
+        Uint8List(10),
+        accountId: 'acc',
+      );
+      final replay = writes.first.data;
+      expect(replay['sessionNumber'], 4);
+      expect(replay['appBuild'], '12');
+      expect(replay['buildMode'], 'release');
+      expect(replay['store'], 'testflight');
+      expect(replay['network'], 'cellular');
+      expect(replay['timeZone'], 'Africa/Cairo');
+      expect(replay.containsKey('carrier'), isFalse, reason: 'iOS has none');
+      expect(replay.containsKey('country'), isFalse);
+      expect(replay['friction'], FieldValue.arrayUnion(['ui_freeze']));
+      expect(writes[1].data['gestures'], [
+        {'t': 10, 'k': 'tap', 'x': 1, 'y': 2, 'ms': 80},
+      ]);
+
+      final quiet = FirestoreReplayStore.writesFor(
+        segmentInfo(),
+        Uint8List(10),
+        accountId: 'acc',
+      );
+      expect(quiet.first.data.containsKey('friction'), isFalse);
+      expect(quiet[1].data['gestures'], isEmpty, reason: 'written anyway');
     });
 
     test('the index says where the file is', () {

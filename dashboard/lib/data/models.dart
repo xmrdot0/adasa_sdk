@@ -2,6 +2,8 @@
 /// so nothing here assumes a field exists or has the right type.
 library;
 
+import 'countries.dart';
+
 class Project {
   const Project({required this.id, required this.name});
 
@@ -53,6 +55,58 @@ List<Project> mergeProjects(
   ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 }
 
+/// What can go wrong in a recording, most serious first. The SDK tags a
+/// recording with [tag] (`hasError` for errors, `friction` for the rest), and
+/// sends an [event] at the moment it happened.
+enum Problem {
+  error(null, 'Error', 'Error', 'An error the app did not catch, or reported.'),
+  uiFreeze(
+    'ui_freeze',
+    'UI Freeze',
+    'UI freeze',
+    'The app stopped answering for 0.7 seconds or more.',
+  ),
+  rageTap(
+    'rage_tap',
+    'Rage Tap',
+    'Rage tap',
+    '3 taps or more within a second, in one place.',
+  ),
+  rageQuit(
+    'rage_quit',
+    'Rage Quit',
+    'Rage quit',
+    'The app was left within 10 seconds of an error, a UI freeze or a rage '
+        'tap.',
+  ),
+  deadTap(
+    'dead_tap',
+    'Dead Tap',
+    'Dead tap',
+    'A tap after which nothing on the screen changed for a second.',
+  );
+
+  const Problem(this.tag, this.event, this.label, this.meaning);
+
+  /// What the SDK writes in `friction`. Null for errors.
+  final String? tag;
+
+  /// The name of the SDK's event (lib/src/core/validation.dart).
+  final String event;
+  final String label;
+
+  /// What makes one, in a sentence.
+  final String meaning;
+
+  /// Null for anything but one of the SDK's problem events.
+  static Problem? ofEvent(String? name) {
+    for (final problem in values) {
+      if (problem.event == name) return problem;
+    }
+    return null;
+  }
+}
+
 /// One recording: `replays/{id}`, rewritten by every segment the phone sends.
 class ReplayItem {
   const ReplayItem({
@@ -60,14 +114,26 @@ class ReplayItem {
     required this.accountId,
     required this.anonId,
     this.identity,
+    this.sessionNumber,
     this.startedAt,
     this.durationMs = 0,
     this.platform,
     this.osVersion,
     this.model,
+    this.brand,
+    this.language,
     this.appVersion,
+    this.appBuild,
+    this.buildMode,
+    this.store,
+    this.network,
+    this.carrier,
+    this.country,
+    this.timeZone,
+    this.sdkVersion,
     this.screens = const [],
     this.hasError = false,
+    this.friction = const [],
     this.expireAt,
   });
 
@@ -77,14 +143,26 @@ class ReplayItem {
         accountId: asText(data['accountId']) ?? '',
         anonId: asText(data['anonId']) ?? '',
         identity: asText(data['identity']),
+        sessionNumber: asInt(data['sessionNumber']),
         startedAt: asDate(data['startedAt']),
         durationMs: asInt(data['durationMs']) ?? 0,
         platform: asText(data['platform']),
         osVersion: asText(data['osVersion']),
         model: asText(data['model']),
+        brand: asText(data['brand']),
+        language: asText(data['language']),
         appVersion: asText(data['appVersion']),
+        appBuild: asText(data['appBuild']),
+        buildMode: asText(data['buildMode']),
+        store: asText(data['store']),
+        network: asText(data['network']),
+        carrier: asText(data['carrier']),
+        country: asText(data['country']),
+        timeZone: asText(data['timeZone']),
+        sdkVersion: asText(asMap(data['sdk'])['v']),
         screens: asTexts(data['screens']),
         hasError: data['hasError'] == true,
+        friction: asTexts(data['friction']),
         expireAt: asDate(data['expireAt']),
       );
 
@@ -95,23 +173,84 @@ class ReplayItem {
   /// Set once the user signed in during the recording.
   final String? identity;
 
+  /// 1 for the first visit on the phone's install of the app, 2 for the
+  /// next... Null from phones that do not say.
+  final int? sessionNumber;
+
   /// On the phone's clock. Every time in the recording counts from here.
   final DateTime? startedAt;
   final int durationMs;
   final String? platform;
   final String? osVersion;
   final String? model;
+  final String? brand;
+
+  /// The phone's language, such as `ar-EG`.
+  final String? language;
   final String? appVersion;
+  final String? appBuild;
+
+  /// `debug`, `profile` or `release`.
+  final String? buildMode;
+
+  /// Where the app was installed from: a store's Android package name, or
+  /// `testflight` or `app_store`.
+  final String? store;
+
+  /// `wifi`, `cellular`, `ethernet`, `vpn`, `other`, or `none` when offline.
+  final String? network;
+
+  /// The mobile network. Android phones only say.
+  final String? carrier;
+
+  /// From the mobile network, on Android. See [countryCode].
+  final String? country;
+
+  /// IANA, such as `Africa/Cairo`.
+  final String? timeZone;
+  final String? sdkVersion;
 
   /// Every screen shown, in no particular order.
   final List<String> screens;
   final bool hasError;
+
+  /// The problems the SDK tagged it with, as it wrote them.
+  final List<String> friction;
 
   /// When the recording is deleted. What is written about it goes too.
   final DateTime? expireAt;
 
   UserRef get user =>
       UserRef(accountId: accountId, identity: identity, anonId: anonId);
+
+  /// Its problems, most serious first. Tags a later SDK may add are left
+  /// out.
+  List<Problem> get problems {
+    final tags = friction.toSet();
+    return [
+      for (final problem in Problem.values)
+        if (problem == Problem.error ? hasError : tags.contains(problem.tag))
+          problem,
+    ];
+  }
+
+  /// Where the phone was: its mobile network's country, or else its time
+  /// zone's. Null when neither says.
+  String? get countryCode => switch (country) {
+    final code? when countryName(code) != null => code,
+    _ => countryOfTimeZone(timeZone),
+  };
+
+  /// Says where [countryCode] comes from.
+  bool get countryFromTimeZone => countryCode != null && countryCode != country;
+
+  /// "1.0.0 (183)".
+  String? get appVersionLabel => switch ((appVersion, appBuild)) {
+    (final v?, final b?) => '$v ($b)',
+    (final v?, null) => v,
+    (null, final b?) => 'build $b',
+    _ => null,
+  };
 
   /// "Pixel 9 · android 15".
   String get deviceLabel {
@@ -133,18 +272,26 @@ class SegmentItem {
     this.chunks = 0,
     this.startTs,
     this.endTs,
+    this.gestures,
   });
 
   /// Null when [data] is not a segment.
   static SegmentItem? fromMap(Map<String, dynamic> data) {
     final seq = asInt(data['seq']);
     if (seq == null || seq < 0) return null;
+    final gestures = data['gestures'];
     return SegmentItem(
       seq: seq,
       path: asText(data['path']),
       chunks: asInt(data['chunks']) ?? 0,
       startTs: asDate(data['startTs']),
       endTs: asDate(data['endTs']),
+      gestures: gestures is List
+          ? [
+              for (final gesture in gestures)
+                if (gesture is Map) ?GestureItem.fromMap(asMap(gesture)),
+            ]
+          : null,
     );
   }
 
@@ -158,6 +305,10 @@ class SegmentItem {
   final DateTime? startTs;
   final DateTime? endTs;
 
+  /// What the fingers did, as the phone named it. Null from phones that do
+  /// not name gestures: the dashboard then finds rage taps in the touches.
+  final List<GestureItem>? gestures;
+
   /// Milliseconds into [replay] when this segment begins and ends.
   ({int start, int end})? spanIn(ReplayItem replay) {
     final origin = replay.startedAt;
@@ -169,6 +320,59 @@ class SegmentItem {
       end: end.difference(origin).inMilliseconds,
     );
   }
+}
+
+/// One gesture of a segment, as the phone named it.
+class GestureItem {
+  const GestureItem({
+    required this.t,
+    required this.kind,
+    this.x,
+    this.y,
+    this.ms = 0,
+  });
+
+  /// Null when [data] is not a gesture.
+  static GestureItem? fromMap(Map<String, dynamic> data) {
+    final t = asInt(data['t']);
+    final kind = asText(data['k']);
+    if (t == null || t < 0 || kind == null) return null;
+    return GestureItem(
+      t: t,
+      kind: kind,
+      x: asDouble(data['x']),
+      y: asDouble(data['y']),
+      ms: asInt(data['ms']) ?? 0,
+    );
+  }
+
+  /// Milliseconds into the recording.
+  final int t;
+
+  /// `tap`, `double_tap`, `long_press`, `swipe_left`, `swipe_right`,
+  /// `swipe_up`, `swipe_down`, `trail` or `pinch`.
+  final String kind;
+
+  /// Where it began, in logical pixels of the phone's screen.
+  final double? x;
+  final double? y;
+
+  /// How long it lasted.
+  final int ms;
+}
+
+/// What the app keeps about a user: `profiles/{profileId}`.
+class ProfileItem {
+  const ProfileItem({this.properties = const {}, this.lastSeen});
+
+  factory ProfileItem.fromMap(Map<String, dynamic> data) => ProfileItem(
+    properties: asMap(data['properties']),
+    lastSeen: asDate(data['lastSeen']),
+  );
+
+  /// As the app set them, with `Adasa.onUserLogin` or `profileSet`.
+  final Map<String, dynamic> properties;
+  final DateTime? lastSeen;
 }
 
 /// Something the SDK sent: an event, a screen, an error, a sign-in.
@@ -225,6 +429,9 @@ class EventItem {
   final Map<String, dynamic> app;
 
   String get title => type == 'login' ? 'Signed in' : name ?? '?';
+
+  /// The problem this event reports, if the SDK sent it for one.
+  Problem? get problem => type == 'event' ? Problem.ofEvent(name) : null;
 
   /// Null when the event does not say who sent it.
   UserRef? get user => switch ((accountId, anonId)) {
@@ -313,6 +520,18 @@ class AllReplays extends ReplayFilter {
 class ReplaysWithErrors extends ReplayFilter {
   const ReplaysWithErrors();
 }
+
+/// Recordings the SDK tagged with [tag], such as `rage_tap`.
+class ReplaysWithFriction extends ReplayFilter {
+  const ReplaysWithFriction(this.tag);
+  final String tag;
+}
+
+/// The filter that lists recordings with [problem].
+ReplayFilter replaysWith(Problem problem) => switch (problem.tag) {
+  final tag? => ReplaysWithFriction(tag),
+  null => const ReplaysWithErrors(),
+};
 
 /// A signed-in user, by the identity the app gave `Adasa.onUserLogin`.
 class ReplaysOfUser extends ReplayFilter {

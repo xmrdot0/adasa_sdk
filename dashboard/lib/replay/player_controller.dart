@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../data/models.dart';
 import '../data/replay_repository.dart';
 import 'adz.dart';
+import 'session_details.dart';
 import 'timeline.dart';
 
 typedef FrameDecoder = Future<ui.Image> Function(Uint8List bytes);
@@ -56,8 +57,15 @@ class PlayerController extends ChangeNotifier {
   List<int> _starts = const [];
   int _end = 0;
   List<Mark> _eventMarks = const [];
+  List<Mark> _gestureMarks = const [];
+
+  /// Found in the touches of each segment the phone named no gestures in.
   final _rages = <int, List<RageTap>>{};
+
+  /// The rage taps the phone found.
+  List<RageTap> _reportedRages = const [];
   List<Mark> _marks = const [];
+  List<JourneyStep>? _journey;
 
   final _loaded = <int, SegmentData>{};
   final _loading = <int>{};
@@ -86,8 +94,11 @@ class PlayerController extends ChangeNotifier {
   int get positionMs => _position;
   bool get playing => _timer != null;
 
-  /// Screens, events and problems, in time order.
+  /// Screens, events, problems and gestures, in time order.
   List<Mark> get marks => _marks;
+
+  /// [marks], screen by screen.
+  List<JourneyStep> get journey => _journey ??= journeyOf(_marks, durationMs);
 
   /// Null until the first frame is decoded.
   Picture? get picture => _picture;
@@ -110,7 +121,10 @@ class PlayerController extends ChangeNotifier {
     final segment = _loaded[index];
     if (segment == null) return const [];
     return [
-      ...touchesAt(segment.touches, _rages[index] ?? const [], _position),
+      ...touchesAt(segment.touches, [
+        ...?_rages[index],
+        ..._reportedRages,
+      ], _position),
     ];
   }
 
@@ -122,11 +136,13 @@ class PlayerController extends ChangeNotifier {
       _segments = segments;
       _starts = [for (final segment in segments) _span(segment).start];
       _end = segments.isEmpty ? 0 : _span(segments.last).end;
+      _gestureMarks = gestureMarks(segments);
     } catch (error) {
       _error = error;
     }
     _loadingIndex = false;
     if (_disposed) return;
+    _updateMarks();
     _position = math.min(_position, durationMs);
     _fetchAround();
     notifyListeners();
@@ -141,6 +157,7 @@ class PlayerController extends ChangeNotifier {
     try {
       final events = await repository.replayEvents(replay);
       _eventMarks = eventMarks(replay, events);
+      _reportedRages = reportedRageTaps(replay, events);
     } catch (error) {
       _eventsError = error;
     }
@@ -152,9 +169,11 @@ class PlayerController extends ChangeNotifier {
   void _updateMarks() {
     _marks = [
       ..._eventMarks,
+      ..._gestureMarks,
       for (final rages in _rages.values)
         for (final rage in rages) rage.mark,
     ]..sort((a, b) => a.ms.compareTo(b.ms));
+    _journey = null;
   }
 
   // ---- Playing
@@ -235,7 +254,10 @@ class PlayerController extends ChangeNotifier {
       if (_disposed) return;
       _loaded[index] = segment;
       if (!_rages.containsKey(index)) {
-        _rages[index] = findRageTaps(segment.touches);
+        // A phone that names gestures finds rage taps itself, and sends them.
+        _rages[index] = _segments[index].gestures == null
+            ? findRageTaps(segment.touches)
+            : const [];
         _updateMarks();
       }
       _updateFrames();

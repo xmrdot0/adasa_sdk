@@ -74,6 +74,10 @@ class FirestoreReplayRepository implements ReplayRepository {
     final query = switch (filter) {
       AllReplays() => mine,
       ReplaysWithErrors() => mine.where('hasError', isEqualTo: true),
+      ReplaysWithFriction(:final tag) => mine.where(
+        'friction',
+        arrayContains: tag,
+      ),
       ReplaysOfUser(:final identity) => mine.where(
         'identity',
         isEqualTo: identity,
@@ -181,6 +185,21 @@ class FirestoreReplayRepository implements ReplayRepository {
       for (final doc in snapshot.docs)
         EventItem.fromMap(doc.id, _plain(doc.data())),
     ];
+  }
+
+  @override
+  Future<ProfileItem?> profile(UserRef user) async {
+    final id = user.profileId;
+    if (id.isEmpty || id.contains('/')) return null;
+    try {
+      final doc = await _db.doc('profiles/$id').get();
+      final data = doc.data();
+      return data == null ? null : ProfileItem.fromMap(_plain(data));
+    } on FirebaseException catch (error) {
+      // Also what a profile that does not exist gives.
+      if (error.code == 'permission-denied') return null;
+      rethrow;
+    }
   }
 
   @override

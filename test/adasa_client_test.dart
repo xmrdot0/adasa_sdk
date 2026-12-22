@@ -118,6 +118,25 @@ void main() {
     expect(backend.records.single.replayMs, 1500);
   });
 
+  test('an SDK event known late is dated when it happened', () {
+    final c = client()..replayPosition = () => (replayId: 'r-9', ms: 5000);
+    c.recordSdkEvent('Rage Tap', {
+      'count': 3,
+    }, ago: const Duration(milliseconds: 1200));
+    final record = backend.records.single;
+    expect(record.replayMs, 3800);
+    expect(record.ts, now.subtract(const Duration(milliseconds: 1200)));
+    expect(record.props, {'count': 3});
+  });
+
+  test('visits are numbered on this install', () {
+    final c = client()..start();
+    expect(c.visitNumber, 1);
+    now = now.add(const Duration(minutes: 30));
+    c.touch();
+    expect(c.visitNumber, 2);
+  });
+
   test('opting out stops everything, or all but system events', () {
     final c = client()..setOptOut(true);
     c

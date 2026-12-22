@@ -3,14 +3,20 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' show Size;
 
+import '../core/device_info.dart';
 import '../core/segment_info.dart';
 import '../core/version.dart';
+import 'gestures.dart';
+import 'native.dart';
 
 /// A segment closes at this size, even before its time is up.
 const maxSegmentBytes = 1024 * 1024;
 
 /// At most this many touches are kept in one segment.
 const maxTouchesPerSegment = 2000;
+
+/// At most this many gestures are listed for one segment.
+const maxGesturesPerSegment = 300;
 
 /// One encoded picture of the screen, already masked.
 class CapturedFrame {
@@ -36,20 +42,20 @@ class CapturedFrame {
   final Uint8List data;
 }
 
-/// Who and what a segment belongs to, known when it closes.
+/// Who and what a segment belongs to, known when it closes. [phone] is null
+/// until the phone has answered.
 typedef SegmentOwner = ({
   String sessionId,
+  int? sessionNumber,
   String anonId,
   String deviceId,
   String? identity,
-  String platform,
-  String? osVersion,
-  String? model,
-  String? appVersion,
+  AdasaDeviceInfo device,
+  PhoneContext? phone,
 });
 
-/// Collects up to 30 seconds of one recording in memory: frames, touches and
-/// scrolling. [build] turns it into a `.adz` file.
+/// Collects up to 30 seconds of one recording in memory: frames, touches,
+/// scrolling and gestures. [build] turns it into a `.adz` file.
 class SegmentBuilder {
   SegmentBuilder({
     required this.replayId,
@@ -71,6 +77,7 @@ class SegmentBuilder {
   final _frames = <Map<String, Object>>[];
   final _touches = <Map<String, Object>>[];
   final _scrolls = <Map<String, Object>>[];
+  final _gestures = <Gesture>[];
   final _screens = <String>{};
   int _errors = 0;
   String? _codec;
@@ -116,13 +123,19 @@ class SegmentBuilder {
 
   void addScreen(String name) => _screens.add(name);
 
+  void addGesture(Gesture gesture) {
+    if (_gestures.length < maxGesturesPerSegment) _gestures.add(gesture);
+  }
+
   void markError() => _errors++;
 
   static double _round(double v) => (v * 10).roundToDouble() / 10;
 
+  /// [friction] is what went wrong in the recording so far.
   ({AdasaSegmentInfo info, Uint8List bytes}) build({
     required int endMs,
     required SegmentOwner owner,
+    Iterable<String> friction = const [],
   }) {
     final codec = _codec ?? 'none';
     final header = {
@@ -146,11 +159,16 @@ class SegmentBuilder {
       'scroll': _scrolls,
     };
     final bytes = encodeAdz(header, _data.toBytes());
+    final device = owner.device;
+    final phone = owner.phone;
+    // Reported late, a tap can come after a gesture that began later.
+    final gestures = [..._gestures]..sort((a, b) => a.t.compareTo(b.t));
     return (
       info: AdasaSegmentInfo(
         replayId: replayId,
         seq: seq,
         sessionId: owner.sessionId,
+        sessionNumber: owner.sessionNumber,
         anonId: owner.anonId,
         deviceId: owner.deviceId,
         identity: owner.identity,
@@ -162,12 +180,23 @@ class SegmentBuilder {
         codec: codec,
         width: _width,
         height: _height,
-        platform: owner.platform,
-        osVersion: owner.osVersion,
-        model: owner.model,
-        appVersion: owner.appVersion,
+        platform: device.os,
+        osVersion: device.osVersion,
+        model: device.model,
+        brand: device.brand,
+        language: device.language,
+        appVersion: device.appVersion,
+        appBuild: device.appBuild,
+        buildMode: device.buildMode,
+        store: phone?.store,
+        network: phone?.network,
+        carrier: phone?.carrier,
+        country: phone?.country,
+        timeZone: phone?.timeZone,
         screens: [..._screens],
         errors: _errors,
+        gestures: [for (final gesture in gestures) gesture.toJson()],
+        friction: [...friction],
       ),
       bytes: bytes,
     );

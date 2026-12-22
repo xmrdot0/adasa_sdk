@@ -5,7 +5,7 @@ import '../data/replay_repository.dart';
 import '../widgets/common.dart';
 import 'player_screen.dart';
 
-enum _Filter { all, errors, user, screen }
+enum _Filter { all, problems, user, screen }
 
 /// The recordings of one app, newest first.
 class ReplaysScreen extends StatefulWidget {
@@ -26,6 +26,7 @@ class _ReplaysScreenState extends State<ReplaysScreen> {
   static const _page = 50;
 
   var _filter = _Filter.all;
+  var _problem = Problem.error;
   final _text = TextEditingController();
   var _limit = _page;
   late Future<List<ReplayItem>> _replays = _load();
@@ -40,7 +41,7 @@ class _ReplaysScreenState extends State<ReplaysScreen> {
     final text = _text.text.trim();
     return switch (_filter) {
       _Filter.all => const AllReplays(),
-      _Filter.errors => const ReplaysWithErrors(),
+      _Filter.problems => replaysWith(_problem),
       _Filter.user when text.isNotEmpty => ReplaysOfUser(text),
       _Filter.screen when text.isNotEmpty => ReplaysWithScreen(text),
       _ => const AllReplays(),
@@ -76,8 +77,8 @@ class _ReplaysScreenState extends State<ReplaysScreen> {
                 segments: const [
                   ButtonSegment(value: _Filter.all, label: Text('All')),
                   ButtonSegment(
-                    value: _Filter.errors,
-                    label: Text('With errors'),
+                    value: _Filter.problems,
+                    label: Text('Problems'),
                   ),
                   ButtonSegment(value: _Filter.user, label: Text('User')),
                   ButtonSegment(value: _Filter.screen, label: Text('Screen')),
@@ -89,6 +90,31 @@ class _ReplaysScreenState extends State<ReplaysScreen> {
                   _reload();
                 },
               ),
+              if (_filter == _Filter.problems)
+                DropdownButton<Problem>(
+                  value: _problem,
+                  items: [
+                    for (final problem in Problem.values)
+                      DropdownMenuItem(
+                        value: problem,
+                        child: Tooltip(
+                          message: problem.meaning,
+                          child: Row(
+                            spacing: 8,
+                            children: [
+                              Icon(problemIcon(problem), size: 18),
+                              Text(problem.label),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                  onChanged: (problem) {
+                    if (problem == null) return;
+                    _problem = problem;
+                    _reload();
+                  },
+                ),
               if (typed)
                 SizedBox(
                   width: 280,
@@ -133,28 +159,22 @@ class _ReplaysScreenState extends State<ReplaysScreen> {
                   );
                 }
                 final more = replays.length >= _limit;
-                return ListView.builder(
-                  itemCount: replays.length + (more ? 1 : 0),
-                  itemBuilder: (context, i) {
-                    if (i == replays.length) {
-                      return Center(
-                        child: TextButton(
-                          onPressed: () => _reload(more: true),
-                          child: const Text('Load more'),
-                        ),
-                      );
-                    }
-                    final replay = replays[i];
-                    return ReplayTile(
-                      replay,
-                      onTap: () => openPlayer(
-                        context,
-                        widget.repository,
-                        replayId: replay.id,
-                        replay: replay,
-                      ),
-                    );
-                  },
+                return ReplayList(
+                  replays: replays,
+                  onOpen: (replay) => openPlayer(
+                    context,
+                    widget.repository,
+                    replayId: replay.id,
+                    replay: replay,
+                  ),
+                  footer: more
+                      ? Center(
+                          child: TextButton(
+                            onPressed: () => _reload(more: true),
+                            child: const Text('Load more'),
+                          ),
+                        )
+                      : null,
                 );
               },
             ),

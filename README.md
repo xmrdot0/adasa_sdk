@@ -137,6 +137,25 @@ Adasa.recordError(error, stackTrace);
 Messages are cut to 1024 characters, with numbers and emails removed. The
 same error is recorded 3 times at most.
 
+## Gestures and problems
+
+Nothing to call. Every touch is named on the phone, and shows on the
+recording's timeline: single tap, double tap, long press, swipe left, right,
+up or down, trail (a slower drag) and pinch.
+
+Problems are sent as events, at the moment they happened, and tag the
+recording, so the dashboard can list the recordings that had one:
+
+| Event | When |
+|---|---|
+| `Rage Tap` | 3 taps or more within a second, within 44 points of the first |
+| `Dead Tap` | A tap after which nothing on the screen changed for a second |
+| `UI Freeze` | The app's UI thread was stuck for 0.7 seconds or more |
+| `Rage Quit` | The app went to the background within 10 seconds of an error, a UI freeze or a rage tap |
+
+A tap on a button is not dead: its ripple changes the screen. A tap on plain
+text, or on a disabled button, is.
+
 ## Options
 
 ```dart
@@ -158,12 +177,19 @@ Adasa.setDebug(true);  // Prints what is recorded, in debug builds.
 
 * Pictures of the screen, masked on the phone: 1 per second at most, 360
   pixels wide, only when something changed.
-* Taps and scrolling, except on hidden things.
-* Screen names, your events, errors, and when the app went to the
-  background or rotated.
-* Phone model, OS and app version, language and time zone. A random ID for
-  the install and one for the user until they log in. No advertising ID, no
-  location, no contacts.
+* Taps and scrolling, except on hidden things, and what they were: taps,
+  swipes and the like.
+* Screen names, your events, errors, the problems above, and when the app
+  went to the background or rotated.
+* Phone brand and model, OS, language and time zone. App version and build,
+  whether it is a debug or release build, and where it was installed from
+  (Google Play, the App Store, TestFlight...). Which visit this is on the
+  install.
+* The network type: Wi-Fi, cellular or none. On Android, only when your app
+  has the `ACCESS_NETWORK_STATE` permission: the SDK asks for none. Also on
+  Android, the mobile network's name and country. iOS tells apps neither.
+* A random ID for the install and one for the user until they log in. No
+  advertising ID, no GPS location, no contacts.
 
 ## Limits
 
@@ -176,3 +202,5 @@ Adasa.setDebug(true);  // Prints what is recorded, in debug builds.
 | Waiting on the phone | 50 MB and 7 days, oldest dropped first |
 | Kept on the server | 30 days. Not yet enforced on the test project |
 | Touches | 2000 per 30-second piece |
+| Gestures | 300 per 30-second piece |
+| Problem events | 30 of each a recording. The recording keeps its tag |

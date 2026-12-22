@@ -155,7 +155,7 @@ function eventWrites({ accountId, anonId, deviceId, identity, replayId }) {
 function replayWrites({
   accountId, replayId, anonId, deviceId, sessionId, seq = 0, identity,
   startedAt, chunks,
-  segmentAccount = accountId, expireDays = 30,
+  segmentAccount = accountId, expireDays = 30, extra = {}, segmentExtra = {},
 }) {
   const start = startedAt;
   const t = (ms) => new Date(start.getTime() + ms);
@@ -172,7 +172,7 @@ function replayWrites({
         durationMs: (seq + 1) * 30000, lastSeq: seq, platform: 'android',
         osVersion: '15', model: 'Pixel 9', appVersion: '1.0.0',
         codec: 'webp', sdk, screens: union('/home'), expireAt,
-        updatedAt: SERVER_TIME,
+        updatedAt: SERVER_TIME, ...extra,
       },
     },
     {
@@ -182,7 +182,7 @@ function replayWrites({
         ...(chunks ? { chunks: chunks.length } : { path }),
         bytes: chunks ? chunks.reduce((a, b) => a + b, 0) : 1200, frames: 3,
         startTs: t(seq * 30000), endTs: t((seq + 1) * 30000), codec: 'webp',
-        w: 360, h: 780, expireAt, receivedAt: SERVER_TIME,
+        w: 360, h: 780, expireAt, receivedAt: SERVER_TIME, ...segmentExtra,
       },
     },
     ...(chunks ?? []).map((size, i) => ({
@@ -270,6 +270,48 @@ describe('recordings', () => {
     const phone = newPhone();
     assert.equal(await commit(replayWrites({ ...phone, seq: 3 })), 200);
     assert.equal(await commit(replayWrites({ ...phone, seq: 1 })), 403);
+  });
+
+  test('a recording keeps the phone, its gestures and its problems',
+    async () => {
+      const phone = newPhone();
+      const tap = { t: 1200, k: 'tap', x: 120, y: 340, ms: 80 };
+      assert.equal(await commit(replayWrites({
+        ...phone,
+        extra: {
+          sessionNumber: 3, brand: 'Apple', language: 'ar-EG',
+          appBuild: '183', buildMode: 'release', store: 'testflight',
+          network: 'wifi', carrier: 'Vodafone EG', country: 'EG',
+          timeZone: 'Africa/Cairo', friction: union('ui_freeze', 'rage_quit'),
+        },
+        segmentExtra: { gestures: [tap, { ...tap, k: 'swipe_left' }] },
+      })), 200);
+      // Later segments add to the tags, and may say nothing of the phone.
+      assert.equal(await commit(replayWrites({
+        ...phone, seq: 1, extra: { friction: union('dead_tap') },
+        segmentExtra: { gestures: [] },
+      })), 200);
+    });
+
+  test('what a recording says about the phone is checked', async () => {
+    const bad = [
+      { country: 'Egypt' }, { country: 'eg' }, { buildMode: 'beta' },
+      { network: 'satellite' }, { friction: union('bored') },
+      { sessionNumber: 0 }, { sessionNumber: '3' }, { appBuild: 'x'.repeat(65) },
+      { timeZone: '' }, { carrier: 7 },
+    ];
+    for (const extra of bad) {
+      assert.equal(
+        await commit(replayWrites({ ...newPhone(), extra })), 403,
+        JSON.stringify(extra));
+    }
+    const tap = { t: 1, k: 'tap', x: 1, y: 1, ms: 50 };
+    assert.equal(await commit(replayWrites({
+      ...newPhone(), segmentExtra: { gestures: Array(301).fill(tap) },
+    })), 403);
+    assert.equal(await commit(replayWrites({
+      ...newPhone(), segmentExtra: { gestures: 'tap' },
+    })), 403);
   });
 
   test('a segment belongs to its recording\'s account', async () => {
@@ -423,7 +465,9 @@ async function query(parent, structuredQuery, token) {
 describe('the dashboard', () => {
   test('lists an app\'s recordings, with each filter', async () => {
     const phone = newPhone('acc-1');
-    await commit(replayWrites({ ...phone, identity: 'user-1' }));
+    await commit(replayWrites({
+      ...phone, identity: 'user-1', extra: { friction: union('ui_freeze') },
+    }));
     const admin = userToken(adminUid);
     const recordings = (where) => ({
       from: [{ collectionId: 'replays' }], where,
@@ -443,6 +487,14 @@ describe('the dashboard', () => {
       assert.equal(
         (await query('', recordings(all(app, filter)), admin)).status, 200);
     }
+    const tagged = (tag) => recordings(all(app, { fieldFilter: {
+      field: { fieldPath: 'friction' }, op: 'ARRAY_CONTAINS',
+      value: value(tag) } }));
+    const frozen = await query('', tagged('ui_freeze'), admin);
+    assert.equal(frozen.status, 200);
+    assert.ok(frozen.ids.includes(phone.replayId));
+    assert.ok(!(await query('', tagged('dead_tap'), admin)).ids
+      .includes(phone.replayId));
     const mine = await query('',
       recordings(all(app, equal('identity', 'user-1'))), admin);
     assert.deepEqual(mine.ids, [phone.replayId]);
@@ -502,6 +554,10 @@ describe('the dashboard', () => {
     assert.deepEqual([found.status, found.ids.length], [200, 1]);
     assert.equal(
       (await query('', events('acc-2'), userToken(adminUid))).status, 403);
+    // And their profile, by its ID: the app's admins only.
+    const profile = 'profiles/u_acc-1:user-9';
+    assert.equal(await read(profile, userToken(adminUid)), 200);
+    assert.equal(await read(profile), 403);
   });
 
   test('the events page lists an app\'s events, by name too', async () => {

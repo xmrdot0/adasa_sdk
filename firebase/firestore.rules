@@ -17,9 +17,14 @@
 //   accountId, sessionId, anonId, deviceId, identity (once signed in),
 //   startedAt, endedAt, durationMs, lastSeq, platform, osVersion, model,
 //   appVersion, codec, sdk{name,v}, screens[], hasError, expireAt, updatedAt.
+//   The phone, all optional: sessionNumber (the install's nth visit), brand,
+//   language, appBuild, buildMode (debug|profile|release), store, network
+//   (wifi|cellular|ethernet|vpn|other|none), carrier, country (ISO code),
+//   timeZone (IANA). friction[]: rage_tap, dead_tap, ui_freeze, rage_quit.
 //   Written again with every segment. Who it belongs to never changes.
 // replays/{id}/segments/{seq}
 //   accountId, seq, path or chunks, bytes, frames, startTs, endTs, codec, w, h,
+//   gestures[] (optional: what the fingers did, named on the phone),
 //   expireAt, receivedAt. The file itself is in Storage at `path`
 //   (storage.rules), or, on the free plan, in `chunks` pieces below.
 // replays/{id}/segments/{seq}/chunks/{0, 1, 2}
@@ -258,7 +263,9 @@ service cloud.firestore {
            'endedAt', 'durationMs', 'lastSeq', 'platform', 'codec', 'sdk',
            'expireAt', 'updatedAt'],
           ['identity', 'osVersion', 'model', 'appVersion', 'screens',
-           'hasError'])
+           'hasError', 'sessionNumber', 'brand', 'language', 'appBuild',
+           'buildMode', 'store', 'network', 'carrier', 'country', 'timeZone',
+           'friction'])
         && isReplayId(replayId)
         && hasValidAccount()
         && isText(d.sessionId, 64)
@@ -281,9 +288,35 @@ service cloud.firestore {
         && isValidSdk(d.sdk)
         && (!('screens' in d) || (d.screens is list && d.screens.size() <= 200))
         && (!('hasError' in d) || d.hasError == true)
+        && isValidPhone(d)
+        && (!('friction' in d)
+              || (d.friction is list && d.friction.size() <= 10
+                  && d.friction.hasOnly(
+                       ['rage_tap', 'dead_tap', 'ui_freeze', 'rage_quit'])))
         && d.expireAt is timestamp
         && d.expireAt <= d.startedAt + duration.value(31, 'd')
         && d.updatedAt == request.time;
+    }
+
+    // What a recording says about the phone and the app. Nothing identifies
+    // a person.
+    function isValidPhone(d) {
+      return (!('sessionNumber' in d)
+              || (d.sessionNumber is int
+                  && d.sessionNumber >= 1 && d.sessionNumber <= 1000000000))
+        && isOptionalText(d, 'brand', 64)
+        && isOptionalText(d, 'language', 64)
+        && isOptionalText(d, 'appBuild', 64)
+        && (!('buildMode' in d)
+              || d.buildMode in ['debug', 'profile', 'release'])
+        && isOptionalText(d, 'store', 64)
+        && (!('network' in d)
+              || d.network in ['wifi', 'cellular', 'ethernet', 'vpn', 'other',
+                               'none'])
+        && isOptionalText(d, 'carrier', 64)
+        && (!('country' in d)
+              || (d.country is string && d.country.matches('^[A-Z]{2}$')))
+        && isOptionalText(d, 'timeZone', 64);
     }
 
     // Who a recording belongs to is fixed by its first segment. Signing in
@@ -306,7 +339,8 @@ service cloud.firestore {
       let replay = /databases/$(database)/documents/replays/$(replayId);
       return hasShape(
           ['accountId', 'seq', 'bytes', 'frames', 'startTs', 'endTs',
-           'codec', 'w', 'h', 'expireAt', 'receivedAt'], ['path', 'chunks'])
+           'codec', 'w', 'h', 'expireAt', 'receivedAt'],
+          ['path', 'chunks', 'gestures'])
         && ('path' in d) != ('chunks' in d)
         && seq.matches('^[0-9]{1,4}$')
         && d.seq == int(seq)
@@ -329,6 +363,8 @@ service cloud.firestore {
         && d.codec in ['webp', 'jpeg', 'none']
         && d.w is int && d.w >= 0 && d.w <= 4096
         && d.h is int && d.h >= 0 && d.h <= 4096
+        && (!('gestures' in d)
+              || (d.gestures is list && d.gestures.size() <= 300))
         && d.expireAt is timestamp
         && d.expireAt < request.time + duration.value(31, 'd')
         && d.receivedAt == request.time;

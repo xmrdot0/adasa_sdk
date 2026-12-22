@@ -115,6 +115,14 @@ class FakeNative extends AdasaNative {
   final frames = <({Uint8List rgba, int width, int height, bool masked})>[];
   int backgroundWork = 0;
 
+  PhoneContext? phone = const PhoneContext(
+    network: 'wifi',
+    timeZone: 'Asia/Riyadh',
+  );
+
+  @override
+  Future<PhoneContext?> context() async => phone;
+
   @override
   Future<EncodedFrame?> encode(
     Uint8List rgba, {

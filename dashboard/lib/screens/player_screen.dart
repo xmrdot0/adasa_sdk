@@ -6,6 +6,7 @@ import '../ai/summary_controller.dart';
 import '../data/models.dart';
 import '../data/replay_repository.dart';
 import '../replay/player_controller.dart';
+import '../replay/session_details.dart';
 import '../replay/timeline.dart';
 import '../widgets/common.dart';
 import '../widgets/replay_view.dart';
@@ -114,8 +115,19 @@ class _PlayerState extends State<_Player> {
     decode: widget.decode,
   )..load();
 
-  /// Keeps the summary, and any request for one, when the layout changes.
+  /// Keep the summary, and any request for one, and the tab shown, when the
+  /// layout changes.
   final _summaryKey = GlobalKey();
+  final _sideKey = GlobalKey();
+
+  // Read once, and only when their tab is shown.
+  late final _profile = widget.repository.profile(widget.replay.user);
+  late final _sessions = widget.repository.replays(
+    widget.replay.accountId,
+    filter: replaysOf(widget.replay.user),
+    limit: 100,
+  );
+  late final _journeys = JourneyLoader(widget.repository);
 
   @override
   void dispose() {
@@ -134,6 +146,17 @@ class _PlayerState extends State<_Player> {
           'this app only.',
         ),
       ),
+    );
+  }
+
+  void _openOther(ReplayItem other, int ms) {
+    _controller.pause();
+    openPlayer(
+      context,
+      widget.repository,
+      replayId: other.id,
+      replay: other,
+      startMs: ms,
     );
   }
 
@@ -184,12 +207,24 @@ class _PlayerState extends State<_Player> {
               builder: (context, constraints) {
                 final player = _PlayerPane(controller: _controller);
                 final side = _SidePane(
+                  key: _sideKey,
                   controller: _controller,
                   replay: replay,
                   summary: _SummaryCard(
                     key: _summaryKey,
                     repository: widget.repository,
                     replay: replay,
+                  ),
+                  journey: _JourneyTab(
+                    controller: _controller,
+                    replay: replay,
+                    sessions: () => _sessions,
+                    journeys: _journeys,
+                    onOpen: _openOther,
+                  ),
+                  properties: _PropertiesTab(
+                    replay: replay,
+                    profile: () => _profile,
                   ),
                 );
                 if (constraints.maxWidth >= 900) {
@@ -288,18 +323,60 @@ class _PlayerPane extends StatelessWidget {
   }
 }
 
-/// Who and what, the AI summary, then everything that happened, in order. A
-/// line opens its moment.
+/// The AI summary, then what happened, the user's journey, and what is known
+/// of them, the app and the phone.
 class _SidePane extends StatelessWidget {
   const _SidePane({
+    super.key,
     required this.controller,
     required this.replay,
     required this.summary,
+    required this.journey,
+    required this.properties,
   });
 
   final PlayerController controller;
   final ReplayItem replay;
   final Widget summary;
+  final Widget journey;
+  final Widget properties;
+
+  @override
+  Widget build(BuildContext context) {
+    return DefaultTabController(
+      length: 3,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 12),
+          summary,
+          const TabBar(
+            tabs: [
+              Tab(text: 'Timeline'),
+              Tab(text: 'Journey'),
+              Tab(text: 'Properties'),
+            ],
+          ),
+          Expanded(
+            child: TabBarView(
+              children: [
+                _TimelineTab(controller: controller),
+                journey,
+                properties,
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Everything that happened, in order. A line opens its moment.
+class _TimelineTab extends StatelessWidget {
+  const _TimelineTab({required this.controller});
+
+  final PlayerController controller;
 
   @override
   Widget build(BuildContext context) {
@@ -309,18 +386,6 @@ class _SidePane extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: KeyValues({
-            'user': replay.identity ?? 'not signed in',
-            'device': replay.deviceLabel,
-            'app version': replay.appVersion,
-            'started': replay.startedAt,
-            'recording': replay.id,
-          }),
-        ),
-        summary,
-        const Divider(height: 1),
         if (eventsError != null)
           Padding(
             padding: const EdgeInsets.all(16),
@@ -341,9 +406,11 @@ class _SidePane extends StatelessWidget {
                     return ListTile(
                       dense: true,
                       leading: Icon(
-                        Icons.circle,
-                        size: 12,
-                        color: mark.kind == MarkKind.screen
+                        markIcon(mark),
+                        size: 18,
+                        color:
+                            mark.kind == MarkKind.screen ||
+                                mark.kind == MarkKind.info
                             ? dim
                             : markColor(mark.kind),
                       ),
@@ -352,7 +419,7 @@ class _SidePane extends StatelessWidget {
                         style: passed ? null : TextStyle(color: dim),
                       ),
                       subtitle: Text(
-                        [formatClock(mark.ms), ?mark.detail].join(' · '),
+                        [formatMoment(mark.ms), ?mark.detail].join(' · '),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -362,6 +429,376 @@ class _SidePane extends StatelessWidget {
                 ),
         ),
       ],
+    );
+  }
+}
+
+/// The user's sessions, by day, week or month, and this one screen by
+/// screen. Another one opens to show its own.
+class _JourneyTab extends StatefulWidget {
+  const _JourneyTab({
+    required this.controller,
+    required this.replay,
+    required this.sessions,
+    required this.journeys,
+    required this.onOpen,
+  });
+
+  final PlayerController controller;
+  final ReplayItem replay;
+  final Future<List<ReplayItem>> Function() sessions;
+  final JourneyLoader journeys;
+
+  /// Plays another session from a moment.
+  final void Function(ReplayItem replay, int ms) onOpen;
+
+  @override
+  State<_JourneyTab> createState() => _JourneyTabState();
+}
+
+class _JourneyTabState extends State<_JourneyTab>
+    with AutomaticKeepAliveClientMixin {
+  var _period = JourneyPeriod.day;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final replay = widget.replay;
+    return FutureBuilder<List<ReplayItem>>(
+      future: widget.sessions(),
+      builder: (context, snapshot) {
+        final sessions = [
+          replay,
+          for (final other in snapshot.data ?? const <ReplayItem>[])
+            if (other.id != replay.id) other,
+        ];
+        final now = DateTime.now();
+        final theme = Theme.of(context);
+        final dim = theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.outline,
+        );
+        return ListView(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    'Active ${activeDays(sessions, now)} of 30 days',
+                    style: theme.textTheme.titleSmall,
+                  ),
+                  SegmentedButton<JourneyPeriod>(
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    segments: const [
+                      ButtonSegment(
+                        value: JourneyPeriod.day,
+                        label: Text('Day'),
+                      ),
+                      ButtonSegment(
+                        value: JourneyPeriod.week,
+                        label: Text('Week'),
+                      ),
+                      ButtonSegment(
+                        value: JourneyPeriod.month,
+                        label: Text('Month'),
+                      ),
+                    ],
+                    selected: {_period},
+                    onSelectionChanged: (selected) =>
+                        setState(() => _period = selected.first),
+                  ),
+                ],
+              ),
+            ),
+            if (snapshot.connectionState == ConnectionState.waiting)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: LinearProgressIndicator(),
+              ),
+            if (snapshot.error case final error?)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: SelectableText(
+                  'Could not load their other sessions: $error',
+                ),
+              ),
+            for (final group in groupSessions(sessions, _period, now)) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+                child: Text(group.title, style: dim),
+              ),
+              for (final session in group.sessions)
+                _SessionJourney(
+                  key: ValueKey(session.id),
+                  session: session,
+                  showDate: _period != JourneyPeriod.day,
+                  current: session.id == replay.id ? widget.controller : null,
+                  journeys: widget.journeys,
+                  onOpen: widget.onOpen,
+                ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// One session of a journey: open, its screens, and what happened on each.
+class _SessionJourney extends StatelessWidget {
+  const _SessionJourney({
+    super.key,
+    required this.session,
+    required this.showDate,
+    required this.current,
+    required this.journeys,
+    required this.onOpen,
+  });
+
+  final ReplayItem session;
+  final bool showDate;
+
+  /// Set for the session being played: its journey is the player's.
+  final PlayerController? current;
+  final JourneyLoader journeys;
+  final void Function(ReplayItem replay, int ms) onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final current = this.current;
+    final started = session.startedAt;
+    final number = session.sessionNumber;
+    return ExpansionTile(
+      initiallyExpanded: current != null,
+      dense: true,
+      leading: Icon(
+        current != null ? Icons.play_circle : Icons.play_circle_outline,
+      ),
+      title: Text(
+        [
+          if (started != null)
+            showDate
+                ? '${formatDate(started)} ${formatHour(started)}'
+                : formatHour(started),
+          'Session ${number == null ? '' : '#$number'}'.trim(),
+        ].join(' · '),
+      ),
+      subtitle: Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            [
+              formatSpan(session.durationMs),
+              if (current != null) 'playing',
+            ].join(' · '),
+          ),
+          ProblemTags(session.problems),
+        ],
+      ),
+      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      children: [
+        if (current != null)
+          _Steps(current.journey, onTap: current.seek)
+        else
+          FutureBuilder<List<JourneyStep>>(
+            future: journeys.of(session),
+            builder: (context, snapshot) => Loaded(
+              snapshot: snapshot,
+              builder: (steps) =>
+                  _Steps(steps, onTap: (ms) => onOpen(session, ms)),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Each screen as a card, with how long it was on, and what happened on it
+/// under it. A line goes to its moment.
+class _Steps extends StatelessWidget {
+  const _Steps(this.steps, {required this.onTap});
+
+  final List<JourneyStep> steps;
+  final ValueChanged<int> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dim = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.outline,
+    );
+    if (steps.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.all(8),
+        child: Text('No screens or events.'),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 6,
+      children: [
+        for (final step in steps) ...[
+          Card.outlined(
+            margin: EdgeInsets.zero,
+            child: InkWell(
+              onTap: () => onTap(step.ms),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                child: Row(
+                  spacing: 8,
+                  children: [
+                    Icon(Icons.smartphone, size: 16, color: dim?.color),
+                    Expanded(
+                      child: Text(
+                        step.screen ?? 'Before the first screen',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Text(formatSpan(step.durationMs), style: dim),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          for (final mark in step.marks)
+            InkWell(
+              onTap: () => onTap(mark.ms),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
+                child: Row(
+                  spacing: 8,
+                  children: [
+                    SizedBox(
+                      width: 52,
+                      child: Text(
+                        formatMoment(mark.ms),
+                        style: dim?.copyWith(
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                    Icon(markIcon(mark), size: 14, color: markColor(mark.kind)),
+                    Expanded(
+                      child: Text(
+                        mark.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+/// What is known of the user, the session, the app, the phone and its
+/// network, with a search.
+class _PropertiesTab extends StatefulWidget {
+  const _PropertiesTab({required this.replay, required this.profile});
+
+  final ReplayItem replay;
+  final Future<ProfileItem?> Function() profile;
+
+  @override
+  State<_PropertiesTab> createState() => _PropertiesTabState();
+}
+
+class _PropertiesTabState extends State<_PropertiesTab>
+    with AutomaticKeepAliveClientMixin {
+  final _search = TextEditingController();
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final theme = Theme.of(context);
+    final dim = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.outline,
+    );
+    return FutureBuilder<ProfileItem?>(
+      future: widget.profile(),
+      builder: (context, snapshot) {
+        final searching = _search.text.trim().isNotEmpty;
+        final sections = searchProperties(
+          sessionProperties(widget.replay, snapshot.data),
+          _search.text,
+        );
+        final list = ListView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          children: [
+            if (searching && sections.isEmpty)
+              const Padding(
+                padding: EdgeInsets.only(top: 24),
+                child: Text('No property matches.'),
+              ),
+            for (final section in sections) ...[
+              Padding(
+                padding: const EdgeInsets.only(top: 20, bottom: 6),
+                child: Text(section.title, style: theme.textTheme.titleSmall),
+              ),
+              if (section.values.isNotEmpty)
+                KeyValues(section.values)
+              else if (snapshot.connectionState == ConnectionState.waiting)
+                const LinearProgressIndicator()
+              else if (snapshot.error case final error?)
+                SelectableText('Could not load them: $error')
+              else
+                Text(
+                  'None. The app sets them with Adasa.onUserLogin and '
+                  'Adasa.profileSet.',
+                  style: dim,
+                ),
+            ],
+          ],
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: TextField(
+                controller: _search,
+                decoration: const InputDecoration(
+                  isDense: true,
+                  prefixIcon: Icon(Icons.search),
+                  hintText: 'Search properties',
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+            Expanded(child: list),
+          ],
+        );
+      },
     );
   }
 }

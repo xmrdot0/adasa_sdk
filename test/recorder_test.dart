@@ -78,6 +78,10 @@ class Harness {
   final WidgetTester tester;
   final AdasaOptions options;
   final bool withUploader;
+
+  /// Added to the clock the recorder measures with: a jump while no timer
+  /// runs is the UI thread stopping.
+  int frozenMs = 0;
   final backend = RecordingBackend();
   final storage = MemoryStorage();
   final queue = MemorySegmentQueue();
@@ -123,7 +127,7 @@ class Harness {
       replayUrl: store.replayUrl,
       random: Random(1),
       clock: now,
-      monotonicMs: () => now().millisecondsSinceEpoch,
+      monotonicMs: () => now().millisecondsSinceEpoch + frozenMs,
     );
     client
       ..onSessionStart = recorder.onSessionStart
@@ -141,6 +145,26 @@ class Harness {
   }
 
   List<int> get queuedSeqs => [for (final item in queue.items) item.$1.seq];
+
+  int get deadTaps => backend.names.where((n) => n == 'Dead Tap').length;
+
+  List<String> get gestureKinds => [
+    for (final item in queue.items)
+      for (final gesture in item.$1.gestures) gesture['k']! as String,
+  ];
+
+  /// The UI thread stops for [ms], then the app goes on.
+  Future<void> freeze(int ms) async {
+    frozenMs += ms;
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  /// Lets [ms] pass in steps, as the recorder's checks see it.
+  Future<void> waitMs(int ms) async {
+    for (var waited = 0; waited < ms; waited += 100) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
 
   Map<String, Object?> header(int index) =>
       decodeAdz(queue.items[index].$2).header;
@@ -348,7 +372,8 @@ void main() {
 
     await tester.tap(find.text('Plain'));
     await tester.tapAt(tester.getCenter(find.byType(EditableText)));
-    await h.wait(const Duration(seconds: 4));
+    // A frame in each step: in a test, frames come only when pumped.
+    await h.waitMs(4000);
     h.recorder.stop();
 
     final touches = h.header(0)['touches']! as List;
@@ -358,6 +383,154 @@ void main() {
     final plain = tester.getCenter(find.text('Plain'));
     expect(down['x'], closeTo(plain.dx, 0.1));
     expect(down['y'], closeTo(plain.dy, 0.1));
+    expect(
+      h.gestureKinds.length + h.deadTaps,
+      1,
+      reason: 'the hidden tap is no gesture either',
+    );
+    await h.finish();
+  });
+
+  testWidgets('gestures and the phone go with each segment', (tester) async {
+    final h = Harness(tester);
+    await h.start(app: _buttonApp);
+    await h.wait(const Duration(seconds: 1));
+
+    await tester.tap(find.text('Go'));
+    await h.waitMs(400);
+    await tester.fling(find.text('Plain'), const Offset(-200, 0), 1000);
+    await h.waitMs(3000);
+    h.recorder.stop();
+
+    expect(h.gestureKinds, ['tap', 'swipe_left']);
+    final info = h.queue.items.single.$1;
+    final tap = info.gestures.first;
+    expect(tap['t'], inInclusiveRange(1000, 1100));
+    expect(tap['x'], tester.getCenter(find.text('Go')).dx.round());
+    expect(info.network, 'wifi');
+    expect(info.timeZone, 'Asia/Riyadh');
+    expect(info.sessionNumber, 1);
+    expect(info.buildMode, 'debug');
+    expect(info.friction, isEmpty);
+    await h.finish();
+  });
+
+  testWidgets('a tap the screen does not answer is a dead tap', (
+    tester,
+  ) async {
+    final h = Harness(tester);
+    await h.start(app: _buttonApp);
+    await h.wait(const Duration(seconds: 2));
+
+    // Plain text draws nothing when tapped. The SDK's own frames, taken to
+    // capture the screen, do not count.
+    await tester.tap(find.text('Plain'));
+    await h.waitMs(1200);
+    final dead = h.backend.named('Dead Tap');
+    expect(dead.replayMs, inInclusiveRange(2000, 2100), reason: 'at the tap');
+    expect(dead.props['screen'], isNull, reason: 'no screen was named');
+    expect(dead.props['x'], tester.getCenter(find.text('Plain')).dx.round());
+
+    // A button answers: its ink spreads.
+    await tester.tap(find.text('Go'));
+    await h.waitMs(1200);
+    expect(h.deadTaps, 1);
+
+    h.recorder.stop();
+    expect(h.gestureKinds, ['tap']);
+    expect(h.queue.items.single.$1.friction, ['dead_tap']);
+    await h.finish();
+  });
+
+  testWidgets('a rage tap is one event, at its first tap', (tester) async {
+    final h = Harness(tester);
+    await h.start();
+    h.recorder.setScreen('/menu');
+    await h.wait(const Duration(seconds: 2));
+
+    for (var i = 0; i < 4; i++) {
+      await tester.tap(find.text('Plain'));
+      await tester.pump(const Duration(milliseconds: 150));
+    }
+    await h.waitMs(1500);
+
+    final rage = h.backend.named('Rage Tap');
+    expect(rage.props['count'], 4);
+    expect(rage.props['screen'], '/menu');
+    expect(rage.replayMs, inInclusiveRange(2000, 2100));
+    h.recorder.stop();
+    expect(h.gestureKinds, isEmpty, reason: 'its taps are not listed again');
+    expect(h.queue.items.single.$1.friction, ['rage_tap']);
+    await h.finish();
+  });
+
+  testWidgets('a stopped UI thread is a UI freeze', (tester) async {
+    final h = Harness(tester);
+    await h.start();
+    h.recorder.setScreen('/cart');
+    await h.wait(const Duration(seconds: 2));
+
+    await h.freeze(500);
+    expect(h.backend.names, isNot(contains('UI Freeze')), reason: 'too short');
+
+    await h.freeze(1500);
+    final freeze = h.backend.named('UI Freeze');
+    expect(freeze.props, {'ms': 1500, 'screen': '/cart'});
+    expect(freeze.replayMs, inInclusiveRange(2500, 2700), reason: 'its start');
+
+    h.recorder.stop();
+    expect(h.queue.items.single.$1.friction, ['ui_freeze']);
+    await h.finish();
+  });
+
+  testWidgets('leaving just after a problem is a rage quit', (tester) async {
+    final h = Harness(tester);
+    await h.start();
+    await h.wait(const Duration(seconds: 2));
+    await h.freeze(1000);
+    await h.wait(const Duration(seconds: 3));
+
+    h.recorder.didChangeAppLifecycleState(AppLifecycleState.paused);
+    final quit = h.backend.named('Rage Quit');
+    expect(quit.props['after'], 'UI Freeze');
+    expect(quit.props['ms'], inInclusiveRange(3000, 3200));
+    expect(h.queue.items.single.$1.friction, ['ui_freeze', 'rage_quit']);
+
+    // Coming back and leaving again is no second one.
+    h.recorder.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await h.wait(const Duration(seconds: 1));
+    h.recorder.didChangeAppLifecycleState(AppLifecycleState.paused);
+    expect(h.backend.names.where((n) => n == 'Rage Quit'), hasLength(1));
+    await h.finish();
+  });
+
+  testWidgets('leaving long after a problem is no rage quit', (tester) async {
+    final h = Harness(tester);
+    await h.start();
+    await h.wait(const Duration(seconds: 2));
+    h.recorder.noteError();
+    await h.wait(const Duration(seconds: 12));
+
+    h.recorder.didChangeAppLifecycleState(AppLifecycleState.paused);
+    expect(h.backend.names, isNot(contains('Rage Quit')));
+    await h.finish();
+  });
+
+  testWidgets('problem events stop at 30 a recording, the tag stays', (
+    tester,
+  ) async {
+    final h = Harness(tester);
+    await h.start();
+    await h.wait(const Duration(seconds: 1));
+    for (var i = 0; i < maxProblemEvents + 5; i++) {
+      await h.freeze(800);
+    }
+    expect(
+      h.backend.names.where((n) => n == 'UI Freeze'),
+      hasLength(maxProblemEvents),
+    );
+    h.recorder.stop();
+    expect(h.queue.items.last.$1.friction, ['ui_freeze']);
     await h.finish();
   });
 
@@ -447,3 +620,17 @@ void main() {
     await h.finish();
   });
 }
+
+/// Plain text, which does nothing when tapped, and a button, which answers.
+const _buttonApp = MaterialApp(
+  home: Scaffold(
+    body: Column(
+      children: [
+        SizedBox(height: 200, child: Center(child: Text('Plain'))),
+        ElevatedButton(onPressed: _nothing, child: Text('Go')),
+      ],
+    ),
+  ),
+);
+
+void _nothing() {}

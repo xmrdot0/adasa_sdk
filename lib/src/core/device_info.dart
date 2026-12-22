@@ -6,6 +6,13 @@ import 'log.dart';
 
 const _maxLength = 64;
 
+/// How the app was built: `debug`, `profile` or `release`.
+const currentBuildMode = kReleaseMode
+    ? 'release'
+    : kProfileMode
+    ? 'profile'
+    : 'debug';
+
 /// What is known about the phone and the app, read once at startup.
 /// None of it identifies a person. The random install ID is kept apart.
 class AdasaDeviceInfo {
@@ -21,6 +28,7 @@ class AdasaDeviceInfo {
     this.appVersion,
     this.appBuild,
     this.appId,
+    this.buildMode = currentBuildMode,
   });
 
   /// `android`, `iOS` or `web`, as Flutter names the platform.
@@ -44,6 +52,9 @@ class AdasaDeviceInfo {
 
   /// Package name on Android, bundle ID on iOS.
   final String? appId;
+
+  /// `debug`, `profile` or `release`.
+  final String buildMode;
 }
 
 /// Reads the device and app details. Never throws: what cannot be read is

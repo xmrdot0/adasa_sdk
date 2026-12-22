@@ -157,6 +157,8 @@ class FrameTicker {
 
   final void Function(bool drawn) _onTick;
   static int _frames = 0;
+  static int _appFrames = 0;
+  static bool _forcing = false;
   static bool _counting = false;
   Timer? _timer;
   Duration? _interval;
@@ -164,13 +166,20 @@ class FrameTicker {
 
   bool get isRunning => _timer != null;
 
+  /// Frames the app drew, leaving out those only the SDK asked for to take a
+  /// picture. Counted from the first [start].
+  static int get appFrames => _appFrames;
+
   void start(Duration interval) {
     if (_timer != null && _interval == interval) return;
     _timer?.cancel();
     if (!_counting) {
       _counting = true;
       // Persistent callbacks cannot be removed, so there is only ever one.
-      SchedulerBinding.instance.addPersistentFrameCallback((_) => _frames++);
+      SchedulerBinding.instance.addPersistentFrameCallback((_) {
+        _frames++;
+        if (!_forcing) _appFrames++;
+      });
     }
     _interval = interval;
     _timer = Timer.periodic(interval, (_) => _onTick(_frames != _seen));
@@ -186,7 +195,13 @@ class FrameTicker {
 
   /// Runs [action] right after the next frame, and asks for that frame.
   static void afterNextFrame(VoidCallback action) {
-    SchedulerBinding.instance.addPostFrameCallback((_) => action());
-    SchedulerBinding.instance.scheduleFrame();
+    final scheduler = SchedulerBinding.instance;
+    // A frame the app had not asked for is only the SDK's.
+    if (!scheduler.hasScheduledFrame) _forcing = true;
+    scheduler.addPostFrameCallback((_) {
+      _forcing = false;
+      action();
+    });
+    scheduler.scheduleFrame();
   }
 }

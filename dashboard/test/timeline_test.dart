@@ -90,6 +90,112 @@ void main() {
       );
     });
 
+    test('the problems the phone found, each with what made it one', () {
+      EventItem problem(int ms, String name, Map<String, dynamic> props) =>
+          EventItem(
+            id: '$ms',
+            type: 'event',
+            name: name,
+            replayMs: ms,
+            props: props,
+          );
+      final marks = eventMarks(replay, [
+        problem(1000, 'UI Freeze', {'ms': 1500, 'screen': '/cart'}),
+        problem(4000, 'Rage Tap', {'count': 4, 'x': 100, 'y': 200}),
+        problem(5000, 'Dead Tap', {'x': 10, 'y': 20}),
+        problem(6000, 'Rage Quit', {'after': 'Rage Tap', 'ms': 2000}),
+        problem(7000, 'Rage Quit', {'after': 'Error'}),
+      ]);
+      expect(
+        [
+          for (final mark in marks)
+            (mark.kind, mark.problem, mark.label, mark.detail),
+        ],
+        [
+          (
+            MarkKind.problem,
+            Problem.uiFreeze,
+            'UI freeze',
+            'Stopped answering for 1.5 s',
+          ),
+          (MarkKind.problem, Problem.rageTap, 'Rage tap', '4 taps'),
+          (
+            MarkKind.problem,
+            Problem.deadTap,
+            'Dead tap',
+            'Nothing changed for a second',
+          ),
+          (
+            MarkKind.problem,
+            Problem.rageQuit,
+            'Rage quit',
+            'Left 2.0 s after a rage tap',
+          ),
+          (
+            MarkKind.problem,
+            Problem.rageQuit,
+            'Rage quit',
+            'Left after an error',
+          ),
+        ],
+      );
+      // Where its touches are.
+      final [rage] = reportedRageTaps(replay, [
+        problem(4000, 'Rage Tap', {'count': 4, 'x': 100, 'y': 200}),
+        // Says nothing of where: nothing to draw.
+        problem(8000, 'Rage Tap', {'count': 3}),
+        problem(9000, 'Dead Tap', {'x': 10, 'y': 20}),
+      ]);
+      expect((rage.start, rage.end, rage.count), (4000, 5000, 4));
+      expect(rage.includes(touch(4600, 130, 200)), isTrue);
+      expect(rage.includes(touch(4600, 150, 200)), isFalse);
+    });
+
+    test('gestures, as the phone named them', () {
+      final marks = gestureMarks([
+        const SegmentItem(
+          seq: 1,
+          gestures: [
+            GestureItem(t: 31000, kind: 'swipe_left', ms: 200),
+            GestureItem(t: 32000, kind: 'long_press', ms: 900),
+          ],
+        ),
+        // From an SDK that did not name them.
+        const SegmentItem(seq: 2),
+        const SegmentItem(
+          seq: 0,
+          gestures: [
+            GestureItem(t: 500, kind: 'tap', ms: 60),
+            GestureItem(t: 900, kind: 'shake'),
+          ],
+        ),
+      ]);
+      expect(
+        [for (final mark in marks) (mark.ms, mark.label, mark.detail)],
+        [
+          (500, 'Single tap', null),
+          (900, 'shake', null),
+          (31000, 'Swipe left', null),
+          (32000, 'Long press', '0.9 s'),
+        ],
+      );
+      expect(marks.first.kind, MarkKind.gesture);
+      expect(marks.first.gesture, 'tap');
+    });
+
+    test('moments to the tenth, and how long things lasted', () {
+      expect(formatMoment(6950), '0:06.9');
+      expect(formatMoment(65000), '1:05.0');
+      expect(formatMoment(-5), '0:00.0');
+      expect([400, 2000, 59999, 356000, 3720000].map(formatSpan), [
+        '0.4s',
+        '2s',
+        '59s',
+        '5m 56s',
+        '1h 2m',
+      ]);
+    });
+
     test('long properties are cut', () {
       expect(propsSummary(const {}), isNull);
       final long = propsSummary({'Note': 'x' * 300})!;

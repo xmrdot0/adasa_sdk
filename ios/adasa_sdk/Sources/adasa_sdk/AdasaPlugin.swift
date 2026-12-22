@@ -1,15 +1,33 @@
 import Flutter
 import ImageIO
+import Network
 import UIKit
 
 /// The small native part of Adasa: encodes masked frames off the main thread,
-/// gives the SDK a folder that is never backed up, and asks iOS for time to
-/// finish uploads after the app goes to the background.
+/// gives the SDK a folder that is never backed up, asks iOS for time to
+/// finish uploads after the app goes to the background, and says what network
+/// and time zone the phone is on.
 ///
 /// Masking happens in Dart before the pixels get here.
 public class AdasaPlugin: NSObject, FlutterPlugin {
   private let encoder = DispatchQueue(label: "io.adasa.encode", qos: .utility)
   private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+  /// Needs no permission, and asks the user nothing.
+  private let pathMonitor = NWPathMonitor()
+  private var network: String?
+
+  override init() {
+    super.init()
+    pathMonitor.pathUpdateHandler = { [weak self] path in
+      let kind = AdasaPlugin.describe(path)
+      DispatchQueue.main.async { self?.network = kind }
+    }
+    pathMonitor.start(queue: DispatchQueue(label: "io.adasa.network", qos: .utility))
+  }
+
+  deinit {
+    pathMonitor.cancel()
+  }
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(
@@ -23,6 +41,8 @@ public class AdasaPlugin: NSObject, FlutterPlugin {
       encode(call.arguments as? [String: Any] ?? [:], result: result)
     case "storageDirectory":
       result(storageDirectory())
+    case "context":
+      result(context())
     case "beginBackgroundWork":
       beginBackgroundWork()
       result(nil)
@@ -96,6 +116,37 @@ public class AdasaPlugin: NSObject, FlutterPlugin {
       }
     }
     return String(format: "%016llx", hash)
+  }
+
+  /// The network, the time zone, and whether the app came from TestFlight or
+  /// the App Store. iOS no longer tells apps the carrier, or where the phone
+  /// is without asking for its location, so neither is here.
+  private func context() -> [String: String] {
+    var reply = ["timeZone": TimeZone.current.identifier]
+    if let network = network { reply["network"] = network }
+    if let store = AdasaPlugin.store() { reply["store"] = store }
+    return reply
+  }
+
+  static func describe(_ path: NWPath) -> String {
+    guard path.status == .satisfied else { return "none" }
+    if path.usesInterfaceType(.wifi) { return "wifi" }
+    if path.usesInterfaceType(.cellular) { return "cellular" }
+    if path.usesInterfaceType(.wiredEthernet) { return "ethernet" }
+    return "other"
+  }
+
+  /// TestFlight builds hold a sandbox receipt, App Store ones a receipt.
+  /// Builds from Xcode, and the simulator, hold none.
+  static func store() -> String? {
+    #if targetEnvironment(simulator)
+      return nil
+    #else
+      guard let receipt = Bundle.main.appStoreReceiptURL,
+        FileManager.default.fileExists(atPath: receipt.path)
+      else { return nil }
+      return receipt.lastPathComponent == "sandboxReceipt" ? "testflight" : "app_store"
+    #endif
   }
 
   private func storageDirectory() -> String? {

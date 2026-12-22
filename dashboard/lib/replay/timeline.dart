@@ -17,8 +17,24 @@ String formatClock(int ms) {
   return h > 0 ? '$h:${two(m)}:${two(s)}' : '$m:${two(s)}';
 }
 
-/// The colours of the bar: screens, events, problems, and the SDK's own.
-enum MarkKind { screen, event, problem, info }
+/// "1:05.3": a moment, to the tenth of a second, as taps come fast.
+String formatMoment(int ms) {
+  final tenths = math.max(0, ms) ~/ 100;
+  return '${formatClock(tenths * 100)}.${tenths % 10}';
+}
+
+/// "0.4s", "56s", "5m 56s", "1h 2m": how long something lasted.
+String formatSpan(int ms) {
+  if (ms < 1000) return '${(math.max(0, ms) / 1000).toStringAsFixed(1)}s';
+  final seconds = ms ~/ 1000;
+  if (seconds < 60) return '${seconds}s';
+  if (seconds < 3600) return '${seconds ~/ 60}m ${seconds % 60}s';
+  return '${seconds ~/ 3600}h ${seconds ~/ 60 % 60}m';
+}
+
+/// What a mark is. In drawing order on the bar: gestures are not drawn, and
+/// problems go last, so nothing hides them.
+enum MarkKind { gesture, info, screen, event, problem }
 
 /// One point on the bar and line in the list.
 class Mark {
@@ -27,6 +43,8 @@ class Mark {
     required this.kind,
     required this.label,
     this.detail,
+    this.problem,
+    this.gesture,
   });
 
   /// Milliseconds into the recording.
@@ -34,11 +52,16 @@ class Mark {
   final MarkKind kind;
   final String label;
   final String? detail;
+
+  /// Which, for a [MarkKind.problem].
+  final Problem? problem;
+
+  /// The SDK's name of a [MarkKind.gesture], such as `swipe_left`.
+  final String? gesture;
 }
 
 // The names the SDK gives its own events (lib/src/core/validation.dart).
 const _screenViewed = 'Screen Viewed';
-const _error = 'Error';
 
 /// [events] placed on [replay], in time order.
 List<Mark> eventMarks(ReplayItem replay, List<EventItem> events) {
@@ -47,6 +70,10 @@ List<Mark> eventMarks(ReplayItem replay, List<EventItem> events) {
     final ms = _msInto(replay, event);
     if (ms == null) continue;
     final props = event.props;
+    if (event.problem case final problem?) {
+      marks.add(_problemMark(ms, problem, props));
+      continue;
+    }
     String? prop(String key) => props[key] == null ? null : '${props[key]}';
     final mark = switch ((event.type, event.name)) {
       ('login', _) => Mark(ms: ms, kind: MarkKind.event, label: 'Signed in'),
@@ -54,12 +81,6 @@ List<Mark> eventMarks(ReplayItem replay, List<EventItem> events) {
         ms: ms,
         kind: MarkKind.screen,
         label: prop('Screen Name') ?? 'Screen',
-      ),
-      (_, _error) => Mark(
-        ms: ms,
-        kind: MarkKind.problem,
-        label: 'Error: ${prop('type') ?? '?'}',
-        detail: prop('message'),
       ),
       (_, 'Replay Started') => Mark(
         ms: ms,
@@ -108,6 +129,74 @@ List<Mark> eventMarks(ReplayItem replay, List<EventItem> events) {
   return marks..sort((a, b) => a.ms.compareTo(b.ms));
 }
 
+Mark _problemMark(int ms, Problem problem, Map<String, dynamic> props) {
+  String? prop(String key) => props[key] == null ? null : '${props[key]}';
+  final detail = switch (problem) {
+    Problem.error => prop('message'),
+    Problem.uiFreeze => switch (asInt(props['ms'])) {
+      final frozen? => 'Stopped answering for ${_seconds(frozen)}',
+      null => null,
+    },
+    Problem.rageTap => switch (asInt(props['count'])) {
+      final count? => '$count taps',
+      null => null,
+    },
+    Problem.deadTap => 'Nothing changed for a second',
+    Problem.rageQuit => [
+      'Left',
+      if (asInt(props['ms']) case final since?) _seconds(since),
+      'after ${switch (Problem.ofEvent(prop('after'))) {
+        Problem.error => 'an error',
+        Problem.uiFreeze => 'a UI freeze',
+        Problem.rageTap => 'a rage tap',
+        _ => 'a problem',
+      }}',
+    ].join(' '),
+  };
+  return Mark(
+    ms: ms,
+    kind: MarkKind.problem,
+    problem: problem,
+    label: problem == Problem.error
+        ? 'Error: ${prop('type') ?? '?'}'
+        : problem.label,
+    detail: detail,
+  );
+}
+
+/// "1.5 s".
+String _seconds(int ms) => '${(ms / 1000).toStringAsFixed(1)} s';
+
+/// What the SDK calls each gesture (lib/src/replay/gestures.dart), as the
+/// dashboard says it. A kind a later SDK adds shows as it is named.
+const gestureLabels = {
+  'tap': 'Single tap',
+  'double_tap': 'Double tap',
+  'long_press': 'Long press',
+  'swipe_left': 'Swipe left',
+  'swipe_right': 'Swipe right',
+  'swipe_up': 'Swipe up',
+  'swipe_down': 'Swipe down',
+  'trail': 'Trail',
+  'pinch': 'Pinch',
+};
+
+/// The gestures the phone named in [segments], in time order.
+List<Mark> gestureMarks(Iterable<SegmentItem> segments) => [
+  for (final segment in segments)
+    for (final gesture in segment.gestures ?? const <GestureItem>[])
+      Mark(
+        ms: gesture.t,
+        kind: MarkKind.gesture,
+        gesture: gesture.kind,
+        label: gestureLabels[gesture.kind] ?? gesture.kind,
+        detail: switch (gesture.kind) {
+          'long_press' || 'trail' when gesture.ms > 0 => _seconds(gesture.ms),
+          _ => null,
+        },
+      ),
+]..sort((a, b) => a.ms.compareTo(b.ms));
+
 int? _msInto(ReplayItem replay, EventItem event) {
   if (event.replayMs case final ms?) return math.max(0, ms);
   final start = replay.startedAt;
@@ -124,6 +213,10 @@ String? propsSummary(Map<String, dynamic> props, {int max = 120}) {
 }
 
 // ---- Rage taps
+//
+// The SDK finds them on the phone, and sends a Rage Tap event for each. These
+// find them in the touches of recordings from an SDK that did not, by the
+// same rule (lib/src/replay/gestures.dart).
 
 /// Taps this many times or more...
 const rageTapCount = 3;
@@ -133,7 +226,7 @@ const rageWindowMs = 1000;
 
 /// ...within this many logical pixels of the first: someone trying
 /// something that does not answer.
-const rageRadius = 40.0;
+const rageRadius = 44.0;
 
 class RageTap {
   const RageTap({
@@ -161,6 +254,26 @@ class RageTap {
   bool includes(ReplayTouch touch) =>
       touch.t >= start && touch.t <= end && _near(touch.x, touch.y, x, y);
 }
+
+/// The rage taps the SDK sent among [events]: where the touches to draw red
+/// are. Each began at its event, and lasted at most [rageWindowMs].
+List<RageTap> reportedRageTaps(ReplayItem replay, List<EventItem> events) => [
+  for (final event in events)
+    if (event.problem == Problem.rageTap)
+      if ((
+            _msInto(replay, event),
+            asDouble(event.props['x']),
+            asDouble(event.props['y']),
+          )
+          case (final ms?, final x?, final y?))
+        RageTap(
+          start: ms,
+          end: ms + rageWindowMs,
+          count: asInt(event.props['count']) ?? rageTapCount,
+          x: x,
+          y: y,
+        ),
+];
 
 /// [touches] in time order.
 List<RageTap> findRageTaps(List<ReplayTouch> touches) {

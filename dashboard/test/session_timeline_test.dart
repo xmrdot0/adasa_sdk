@@ -53,6 +53,33 @@ void main() {
     );
   });
 
+  test('from a phone that names gestures, its taps and its rage taps', () {
+    final text = sessionTimeline(
+      replay,
+      [
+        screen(0, '/home'),
+        const EventItem(
+          id: 'r1',
+          type: 'event',
+          name: 'Rage Tap',
+          replayMs: 66000,
+          props: {'count': 3, 'x': 100, 'y': 200},
+        ),
+      ],
+      // The touches are not read: the gestures say it all.
+      [tap(66000), tap(66300), tap(66600)],
+      gestures: const [
+        GestureItem(t: 500, kind: 'tap'),
+        GestureItem(t: 900, kind: 'double_tap'),
+        GestureItem(t: 1200, kind: 'swipe_up'),
+      ],
+    );
+    expect(text, contains('Taps: 2.'));
+    expect(text, contains('0:00 Screen /home (2 taps)'));
+    expect(text, contains('1:06 Rage tap: 3 taps'));
+    expect('Rage tap'.allMatches(text), hasLength(1));
+  });
+
   test('sends no user ID and none of what the app knows about them', () {
     final text = sessionTimeline(replay, [
       const EventItem(
